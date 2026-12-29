@@ -274,7 +274,7 @@ def test_gemini_spoken_stop_checks_the_utterance_and_its_last_piece(pieces):
     assert _stops(pieces)
 
 
-@pytest.mark.parametrize("pieces", [["stop ", "the timer"], ["open ", "mail"], ["don't stop ", "now"]])
+@pytest.mark.parametrize("pieces", [["stop ", "the timer"], ["open ", "mail"], ["don't stop ", "now"], ["zamanlayıcıyı ", "durdur"]])
 def test_gemini_a_request_with_stop_in_it_is_not_a_stop(pieces):
     assert not _stops(pieces)
 

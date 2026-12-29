@@ -179,6 +179,21 @@ _STOP_WORDS = {
     "الغاء",
     "ألغ",
     "الغ",
+    # Turkish (İ and I lower differently: _norm's NFD and combining-mark strip
+    # turns "İptal" into "iptal" and "IPTAL" into "iptal" too)
+    "dur",
+    "durdur",
+    "dur artık",
+    "dur artik",
+    "iptal",
+    "iptal et",
+    "vazgeç",
+    "vazgec",
+    "bırak",
+    "birak",
+    "kes",
+    "yeter",
+    "bekle",
     # Hindi, Chinese, Japanese, Korean, Russian
     "रुको",
     "बंद करो",
@@ -201,7 +216,7 @@ _STOP_WORDS = {
     "отмена",
 }
 _STOP_WORDS = {_norm(w) for w in _STOP_WORDS}
-_POLITE = r"hey|ok|okay|please|freefall|s'il te plait|por favor|bitte|من فضلك"
+_POLITE = r"hey|ok|okay|please|freefall|fall|lutfen|lütfen|s'il te plait|por favor|bitte|من فضلك"
 _LEAD = re.compile(rf"^(?:(?:{_POLITE})\s+)+")
 _TRAIL = re.compile(rf"(?:\s+(?:{_POLITE}))+$")
 
@@ -234,3 +249,17 @@ def is_stop(text: str) -> bool:
     # must not go on acting after the person said it. The text is also checked
     # with only ASCII brackets removed, so a fullwidth "（停止）" still stops.
     return _is_stop_words(_TAGS.sub(" ", clean_transcript(text))) or _is_stop_words(_ascii_clean(text))
+
+
+# Stop words that also end a Turkish request: the verb comes last there.
+_VERB_LAST = frozenset(_norm(w) for w in ("dur", "durdur", "iptal", "bırak", "birak", "kes", "bekle"))
+
+
+def is_stop_tail(text: str, last: str) -> bool:
+    """True when `last`, the last piece of the live utterance `text`, is a stop
+    ("wait, " + "stop"). A Turkish verb is one only after punctuation:
+    "zamanlayıcıyı " + "durdur" asks to stop the timer."""
+    if not is_stop(last):
+        return False
+    before = text.rstrip().removesuffix(last.strip()).rstrip()
+    return not before or before[-1] in ",.;:!?…" or not _VERB_LAST & set(_norm(last).split())
