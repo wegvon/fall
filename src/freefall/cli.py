@@ -829,6 +829,13 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
                 return f"{cfg.stt}, audio stays on this device: {status}. {description}", fix
             lang = f". {description}"
         return f"{cfg.stt}, audio stays on this device: {status}{lang}", issue
+    if vendor in {"local-asr", "turel-whisper"}:
+        # Its LAN address is http:// on purpose, so check_base_url does not apply.
+        from .audio.local_asr import make_local_asr
+
+        asr = make_local_asr(cfg)
+        where = ", then ".join(safe_url(url) for url in (asr.url, asr.fallback_url) if url)
+        return f"{cfg.stt}, audio is sent to {where}, language auto", None
     if vendor != LOCAL_VENDOR:
         try:
             url = cfg.base_url(vendor)
