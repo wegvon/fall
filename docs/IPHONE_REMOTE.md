@@ -48,8 +48,9 @@ tailscale serve status            # sana https://<makine>.<tailnet>.ts.net adres
 
 Hangi yolu seçersen seç, beyin yalnızca loopback'te kalır; HTTPS'i Tailscale
 sonlandırır. Uzak portu doğrudan internete açma. İki kural bir arada durabilir
-(`tailscale serve status` ikisini de listeler); tersini istemiyorsan birini
-`tailscale serve --https=8766 off` ya da `tailscale serve reset` ile kaldır.
+(`tailscale serve status` ikisini de listeler). Yalnızca Freefall'ınkini kaldırmak
+için `tailscale serve --https=8766 off` kullan. `tailscale serve reset` **bütün**
+serve ayarını siler, Irgatos'unki dahil.
 
 ## 3. Jetonu telefona bir kez taşı
 
@@ -92,7 +93,8 @@ koyu tema, tek elle kullanılacak düğmeler:
 ## 5. Apple Shortcuts / Action Button
 
 Jeton başlık olarak gider, `Origin` başlığı gerekmez (Shortcuts ve `curl` gibi
-istemciler için boş `Origin` kabul edilir).
+istemciler için boş `Origin` kabul edilir). Kendi portunu kullandıysan aşağıdaki
+adrese `:8766` ekle; eklemezsen jeton 443'teki diğer servise gider.
 
 `curl` ile:
 

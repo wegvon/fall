@@ -8,11 +8,13 @@ KV-cache prefix check, latencies, and an optional live LAN audio smoke test.
     python scripts/eval_tr.py --live-audio              # TTS -> ASR -> match, once
 
 The offline run needs no key, no model and no screen: it reads
-benchmarks/tr_eval_cases.json, matches each phrase with `instant.match`, runs
+benchmarks/tr/eval_cases.json, matches each phrase with `instant.match`, runs
 the safety lines through the real `SafetyGate` (macOS chords) and the stop
 words through `is_stop`. `tests/test_tr_eval.py` calls `run_offline_eval`.
 
-Exit code: 0 when every case passes and the prompt prefix is stable, 1 else.
+Exit code: 0 when every case passes and the prompt prefix is stable, 1 else
+(a cases file that cannot be read too). --live-audio: 0 when every phrase is
+heard back as the same command, 1 else.
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ from freefall.commands import parse_line  # noqa: E402
 from freefall.decide.fake import FakeDecider  # noqa: E402
 from freefall.safety.gate import SafetyGate  # noqa: E402
 
-DEFAULT_CASES = ROOT / "benchmarks" / "tr_eval_cases.json"
+DEFAULT_CASES = ROOT / "benchmarks" / "tr" / "eval_cases.json"
 CATEGORIES = ("instant_match", "planner_handoff", "safety_gate", "stop_words")
 # The Intent fields a case's `expected` may name; anything else is not compared.
 INTENT_FIELDS = ("kind", "text", "keys", "dx", "dy", "pages", "scale", "count", "button")
@@ -163,6 +165,8 @@ def run_offline_eval(cases_path: Path | None = None) -> dict:
     """
     path = Path(cases_path) if cases_path is not None else DEFAULT_CASES
     cases = json.loads(path.read_text(encoding="utf-8"))["cases"]
+    if not cases:
+        raise ValueError("the cases file has no cases")  # nothing measured is not a pass
     for case in cases:
         if case.get("category") not in CATEGORIES:
             raise ValueError(f"case {case.get('id')!r} has an unknown category {case.get('category')!r}")
@@ -233,6 +237,7 @@ async def run_live_audio() -> int:
 
     Needs the LAN boxes (make_local_tts, make_local_asr) and never runs in
     pytest. Reports each stage's latency separately, so a slow stage shows.
+    Returns 0 when every phrase came back as the command it is, else 1.
     """
     from freefall.audio.local_asr import make_local_asr
     from freefall.audio.local_tts import make_local_tts
@@ -240,6 +245,7 @@ async def run_live_audio() -> int:
 
     tts = make_local_tts()
     asr = make_local_asr()
+    failed = False
     rows = ["| Said | TTS ms | ASR ms | Heard | Match ms | Matched |", "| --- | --- | --- | --- | --- | --- |"]
     with tempfile.TemporaryDirectory() as tmp:
         say = Path(tmp) / "say.wav"
@@ -250,6 +256,7 @@ async def run_live_audio() -> int:
             tts_ms = (time.perf_counter() - started) * 1000.0
             if not wav:
                 rows.append(f"| {phrase} | {tts_ms:.0f} | - | no audio from the TTS | - | - |")
+                failed = True
                 continue
             say.write_bytes(wav)
             pcm, rate = read_wav(say)
@@ -261,11 +268,12 @@ async def run_live_audio() -> int:
             intent = instant.match(heard, platform="macos", app="Safari")
             match_ms = (time.perf_counter() - started) * 1000.0
             matched = f"{intent.kind} {intent.text or intent.keys or ''}".strip() if intent else "no match"
+            failed |= intent is None or intent != instant.match(phrase, platform="macos", app="Safari")
             rows.append(
                 f"| {phrase} | {tts_ms:.0f} | {asr_ms:.0f} | {heard or '(nothing)'} | {match_ms:.3f} | {matched} |"
             )
     print("\n".join(rows))
-    return 0
+    return 1 if failed else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -280,11 +288,16 @@ def main(argv: list[str] | None = None) -> int:
         try:
             return asyncio.run(run_live_audio())
         except Exception as exc:  # a LAN box down: report it, do not traceback
-            print(f"live audio failed: {exc}", file=sys.stderr)
+            # The type too: a TimeoutError has no message of its own.
+            print(f"live audio failed: {type(exc).__name__}: {exc}", file=sys.stderr)
             return 1
-    report = run_offline_eval(args.cases)
-    if args.out:
-        args.out.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    try:
+        report = run_offline_eval(args.cases)
+        if args.out:
+            args.out.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    except (OSError, ValueError, KeyError, TypeError) as exc:  # a bad --cases or --out path, or a malformed case
+        print(f"eval failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 1
     print(json.dumps(report, indent=2, ensure_ascii=False) if args.json else render_markdown(report))
     return 0 if report["failed"] == 0 and report["kv_cache_stable"] else 1
 

@@ -1,9 +1,10 @@
 """scripts/eval_tr.py: the Turkish eval suite (Phase 3) runs offline against
-benchmarks/tr_eval_cases.json and passes every case, and the Turkish system
+benchmarks/tr/eval_cases.json and passes every case, and the Turkish system
 prompt stays byte-for-byte the same across turns so the KV cache holds.
 
 No model, key, screen or LAN box is needed: instant.match, the real SafetyGate
-and is_stop are the whole run. --live-audio is not exercised here.
+and is_stop are the whole run. --live-audio runs here with a stand-in TTS and
+ASR only.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "eval_tr.py"
-CASES = ROOT / "benchmarks" / "tr_eval_cases.json"
+CASES = ROOT / "benchmarks" / "tr" / "eval_cases.json"
 pytestmark = pytest.mark.skipif(not SCRIPT.exists(), reason="needs scripts/eval_tr.py")
 
 
@@ -99,6 +100,42 @@ def test_the_cli_json_run_exits_zero(tmp_path):
     printed = json.loads(run.stdout)
     assert printed["failed"] == 0 and printed["total"] >= 35
     assert json.loads(out.read_text(encoding="utf-8")) == printed
+
+
+@pytest.mark.parametrize("text", [None, "not json", '{"cases": []}', '{"cases": [{"category": "stop_words"}]}'])
+def test_a_bad_cases_file_is_one_line_and_exit_one(eval_tr, tmp_path, capsys, text):
+    path = tmp_path / "cases.json"
+    if text is not None:
+        path.write_text(text, encoding="utf-8")
+    assert eval_tr.main(["--cases", str(path)]) == 1
+    captured = capsys.readouterr()
+    assert captured.err.startswith("eval failed: ") and captured.err.count("\n") == 1
+    assert captured.out == ""
+
+
+@pytest.mark.parametrize("fault, code", [(None, 0), ("silent", 1), ("misheard", 1), ("timeout", 1)])
+def test_live_audio_exits_zero_only_when_every_phrase_comes_back(eval_tr, monkeypatch, tmp_path, capsys, fault, code):
+    from freefall.audio import local_asr, local_tts
+    from freefall.audio.sources import write_wav
+
+    write_wav(tmp_path / "a.wav", b"\0\0" * 160, 16000)
+    said = []
+
+    class Box:
+        async def synthesize(self, text):
+            if fault == "timeout":
+                raise TimeoutError
+            said.append(text)
+            return b"" if fault == "silent" else (tmp_path / "a.wav").read_bytes()
+
+        async def transcribe(self, pcm, rate):
+            return "yukarı kaydır" if fault == "misheard" else said[-1]
+
+    monkeypatch.setattr(local_tts, "make_local_tts", Box)
+    monkeypatch.setattr(local_asr, "make_local_asr", Box)
+    assert eval_tr.main(["--live-audio"]) == code
+    if fault == "timeout":
+        assert "TimeoutError" in capsys.readouterr().err
 
 
 def test_the_markdown_run_names_every_failure(eval_tr, report):
