@@ -64,8 +64,8 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     # Local Whisper server for speech-to-text (README: Voice that stays on your Mac). Loopback only:
     # audio/stt.py refuses any other host.
     "whisper-local": "http://127.0.0.1:8178/v1",
-    # The Whisper ASR gateway on the network (audio/local_asr.py), which reads
-    # this before FREEFALL_LOCAL_ASR_URL. Not a provider: no key, no screenshot,
+    # The Whisper ASR gateway on the network (audio/local_asr.py), used when
+    # FREEFALL_LOCAL_ASR_URL is not set. Not a provider: no key, no screenshot,
     # and the gateway is a LAN address, so check_base_url never sees it.
     "local-asr": "http://192.168.1.231:8092",
 }

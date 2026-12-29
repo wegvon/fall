@@ -18,7 +18,6 @@ import time
 import httpx
 
 from ..config import Config
-from ..redact import redact
 from .sources import resample
 from .stt import LOCAL_RATE, pcm_to_wav, safe_url
 
@@ -64,6 +63,9 @@ class TurelWhisperSTT:
         return {"authorization": f"Bearer {self._key}"} if self._key else {}
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:
+        pcm = pcm[: len(pcm) & ~1]  # half a sample at the end would make resample raise
+        if not pcm:
+            return ""
         return await self.transcribe_audio_bytes(
             pcm_to_wav(resample(pcm, rate, LOCAL_RATE), LOCAL_RATE), "audio.wav", "audio/wav"
         )
@@ -85,19 +87,23 @@ class TurelWhisperSTT:
                         headers=self._headers(),
                         files={"file": (filename, data, content_type)},
                     )
-            except httpx.TransportError as exc:
-                problems.append(f"{safe_url(url)}: {redact(str(exc)) or type(exc).__name__}")
+            except (httpx.RequestError, httpx.InvalidURL) as exc:
+                # The type only: the message can quote the key or part of the URL.
+                problems.append(f"{safe_url(url)}: {type(exc).__name__}")
                 continue  # the LAN box being off is why the fallback exists
             self.last_ms = (time.perf_counter() - t0) * 1000
             self.last_url = url
             if resp.is_redirect or 300 <= resp.status_code < 400:
                 raise ASRError(f"ASR at {safe_url(url)} redirected (HTTP {resp.status_code}); not followed")
+            if resp.status_code == 429 or resp.status_code >= 500:
+                problems.append(f"{safe_url(url)}: HTTP {resp.status_code}")
+                continue  # up but busy or broken: the next one may still answer
             if resp.status_code >= 400:
                 # The body may echo the audio or the transcript: status only.
                 raise ASRError(f"ASR at {safe_url(url)} answered HTTP {resp.status_code}")
             try:
-                return (resp.json().get("text") or "").strip()
-            except (ValueError, AttributeError):
+                return (resp.json()["text"] or "").strip()
+            except (ValueError, AttributeError, KeyError, TypeError):  # {"error": ...} is not silence
                 raise ASRError(f"ASR at {safe_url(url)} returned an unreadable answer") from None
         self.last_ms = (time.perf_counter() - t0) * 1000
         raise ASRError("no ASR answered: " + "; ".join(problems))
@@ -108,4 +114,4 @@ def make_local_asr(cfg: Config | None = None) -> TurelWhisperSTT:
     if not url and cfg is not None:
         url = cfg.base_url_unchecked("local-asr")
     fallback = os.environ.get(FALLBACK_ENV, DEFAULT_FALLBACK_URL).strip()
-    return TurelWhisperSTT(url or DEFAULT_URL, fallback, os.environ.get(KEY_ENV) or None)
+    return TurelWhisperSTT(url or DEFAULT_URL, fallback, os.environ.get(KEY_ENV, "").strip() or None)

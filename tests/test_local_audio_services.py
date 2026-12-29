@@ -14,6 +14,7 @@ import os
 import httpx
 import pytest
 
+from freefall import cli
 from freefall.audio import local_tts
 from freefall.audio.local_asr import ASRError, DEFAULT_FALLBACK_URL, TurelWhisperSTT, make_local_asr
 from freefall.audio.local_tts import LocalTTS, TTSError, make_local_tts
@@ -352,3 +353,127 @@ def test_an_unknown_tts_backend_is_refused(monkeypatch):
     monkeypatch.setenv("FREEFALL_TTS_BACKEND", "zonos")
     with pytest.raises(TTSError, match="unknown TTS backend"):
         make_local_tts()
+
+
+# ------------------------------------------------------------ review regressions
+@pytest.mark.parametrize("status", [429, 503])
+def test_a_busy_or_broken_lan_gateway_moves_to_the_public_one(monkeypatch, status):
+    def handler(request):
+        if str(request.url).startswith(LAN_ASR):
+            return httpx.Response(status)
+        return httpx.Response(200, json={"text": "tamam"})
+
+    stt = asr(handler, monkeypatch)
+    assert asyncio.run(stt.transcribe(b"\x00\x00" * 160, 16000)) == "tamam"
+    assert stt.last_url == PUBLIC_ASR
+
+
+@pytest.mark.parametrize("answer", [{"error": "out of memory"}, ["text"], {"text": 5}])
+def test_an_asr_error_with_http_200_is_not_silence(monkeypatch, answer):
+    with pytest.raises(ASRError, match="unreadable"):
+        asyncio.run(asr(lambda _: httpx.Response(200, json=answer), monkeypatch).transcribe(b"\x00\x00" * 160, 16000))
+
+
+def test_half_a_sample_is_dropped_and_no_audio_is_not_sent(monkeypatch):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, json={"text": "tamam"})
+
+    stt = asr(handler, monkeypatch)
+    assert asyncio.run(stt.transcribe(b"\x00" * 961, 24000)) == "tamam"
+    assert asyncio.run(stt.transcribe(b"", 24000)) == asyncio.run(stt.transcribe(b"\x00", 24000)) == ""
+    assert len(calls) == 1
+
+
+def test_a_bad_url_is_skipped_and_its_password_is_not_shown():
+    bad = "http://user:hunter2/x@box"  # httpx: Invalid port: 'hunter2'
+    with pytest.raises(ASRError) as asr_error:
+        asyncio.run(TurelWhisperSTT(bad).transcribe(b"\x00\x00" * 160, 16000))
+    with pytest.raises(TTSError) as tts_error:
+        asyncio.run(LocalTTS("auto", [bad], "pokka-key", [bad]).synthesize("Merhaba"))
+    assert "hunter2" not in str(asr_error.value) + str(tts_error.value)
+
+
+@pytest.mark.parametrize("body", [b'{"error": "model loading"}', b"", b"RIFF"])
+def test_a_pokka_answer_that_is_not_a_wav_moves_to_kahya(monkeypatch, body):
+    def handler(request):
+        if ":8099" in str(request.url):
+            return httpx.Response(200, content=body)
+        return httpx.Response(200, json={"wav_b64": base64.b64encode(WAV).decode()})
+
+    tts = pokka_tts(handler, monkeypatch)
+    assert asyncio.run(tts.synthesize("Merhaba")) == WAV and tts.last_backend == "kahya"
+
+
+def test_a_kahya_answer_of_the_wrong_type_is_unreadable(monkeypatch):
+    with pytest.raises(TTSError, match="unreadable"):
+        asyncio.run(
+            pokka_tts(lambda _: httpx.Response(200, json={"wav_b64": 5}), monkeypatch, key=None).synthesize("Merhaba")
+        )
+
+
+def test_every_pokka_box_gets_the_short_connect_wait(monkeypatch):
+    waits = []
+
+    def client(self, connect_s):
+        waits.append(connect_s)
+        return httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(503)))
+
+    monkeypatch.setattr(LocalTTS, "_client", client)
+    with pytest.raises(TTSError):
+        asyncio.run(LocalTTS("auto", [LAN_POKKA, SPARE_POKKA], "pokka-key", [LAN_KAHYA, PUBLIC_KAHYA]).synthesize("a"))
+    assert waits == [1.5, 1.5, 1.5, local_tts.TIMEOUT_S]  # only the last URL of all waits long
+
+
+def test_a_pasted_key_loses_its_newline(monkeypatch):
+    monkeypatch.setenv("FREEFALL_LOCAL_ASR_API_KEY", " core-key\n")
+    monkeypatch.setenv("FREEFALL_POKKA_API_KEY", " \n")
+    monkeypatch.setenv("POKKA_API_KEY", "pokka-key\n")
+    assert make_local_asr(Config())._headers() == {"authorization": "Bearer core-key"}
+    assert make_local_tts(Config())._pokka_key == "pokka-key"
+
+
+def fake_player(monkeypatch, wait):
+    seen = {"killed": False}
+
+    class Proc:
+        def kill(self):
+            seen["killed"] = True
+
+        async def wait(self):
+            return -9 if seen["killed"] else await wait()
+
+    async def fake_exec(*args):
+        seen["path"] = args[1]
+        return Proc()
+
+    monkeypatch.setattr(local_tts.asyncio, "create_subprocess_exec", fake_exec)
+    return seen
+
+
+def test_cancelled_speech_stops_the_player_and_removes_the_file(monkeypatch):
+    seen = fake_player(monkeypatch, lambda: asyncio.sleep(30))
+
+    async def go():
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(LocalTTS().play_macos(WAV), 0.05)
+
+    asyncio.run(go())
+    assert seen["killed"] and not os.path.exists(seen["path"])
+
+
+def test_a_failed_player_is_reported(monkeypatch):
+    seen = fake_player(monkeypatch, lambda: asyncio.sleep(0, 1))
+    with pytest.raises(TTSError, match="exit 1"):
+        asyncio.run(LocalTTS().play_macos(WAV))
+    assert not os.path.exists(seen["path"])
+
+
+@pytest.mark.parametrize("spec", ["local-asr:whisper", "turel-whisper:large-v3-turbo"])
+def test_doctor_names_both_gateways_and_asks_for_nothing(monkeypatch, spec):
+    for name in ("FREEFALL_LOCAL_ASR_URL", "FREEFALL_LOCAL_ASR_BASE_URL", "FREEFALL_LOCAL_ASR_FALLBACK_URL"):
+        monkeypatch.delenv(name, raising=False)
+    line, fix = cli.voice_check(Config(stt=spec))
+    assert fix is None and f"{LAN_ASR}, then {PUBLIC_ASR}" in line

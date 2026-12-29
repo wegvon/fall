@@ -18,7 +18,6 @@ from pathlib import Path
 import httpx
 
 from ..config import Config
-from ..redact import redact
 from .stt import safe_url
 
 BACKEND_ENV = "FREEFALL_TTS_BACKEND"
@@ -98,23 +97,25 @@ class LocalTTS:
 
     async def _pokka(self, text: str, problems: list[str]) -> bytes:
         payload = {"text": text, "lang": "tr", "voice": "tr", "seed": 470, "temp": 0.25, "stream": False}
-        for i, url in enumerate(self.pokka_urls):
+        for url in self.pokka_urls:
             try:
-                async with self._client(self.timeout_s if i == len(self.pokka_urls) - 1 else LAN_CONNECT_S) as c:
+                # The short wait for the last box too: Kahya! is still to come.
+                async with self._client(LAN_CONNECT_S) as c:
                     resp = await c.post(
                         f"{url}/api/tts", json=payload, headers={"authorization": f"Bearer {self._pokka_key}"}
                     )
-            except httpx.TransportError as exc:
-                problems.append(f"Pokka {safe_url(url)}: {redact(str(exc)) or type(exc).__name__}")
+            except (httpx.RequestError, httpx.InvalidURL) as exc:
+                # The type only: the message can quote the key or part of the URL.
+                problems.append(f"Pokka {safe_url(url)}: {type(exc).__name__}")
                 continue
             if resp.is_redirect or resp.status_code >= 300:
                 # shortcut: a 429 moves to the next Pokka box instead of waiting
                 # out Retry-After; wait it out when a fifth of the calls are throttled.
                 problems.append(f"Pokka {safe_url(url)}: HTTP {resp.status_code}")
                 continue
-            if resp.content:
+            if _is_wav(resp.content):
                 return resp.content
-            problems.append(f"Pokka {safe_url(url)}: no audio")
+            problems.append(f"Pokka {safe_url(url)}: not a WAV")  # a JSON error with HTTP 200, or nothing
         return b""
 
     async def _kahya(self, text: str, problems: list[str]) -> bytes:
@@ -123,18 +124,18 @@ class LocalTTS:
             try:
                 async with self._client(self.timeout_s if i == len(self.kahya_urls) - 1 else LAN_CONNECT_S) as c:
                     resp = await c.post(f"{url}/api/tts", json=payload)
-            except httpx.TransportError as exc:
-                problems.append(f"Kahya {safe_url(url)}: {redact(str(exc)) or type(exc).__name__}")
+            except (httpx.RequestError, httpx.InvalidURL) as exc:
+                problems.append(f"Kahya {safe_url(url)}: {type(exc).__name__}")
                 continue
             if resp.is_redirect or resp.status_code >= 300:
                 problems.append(f"Kahya {safe_url(url)}: HTTP {resp.status_code}")
                 continue
             try:
                 wav = base64.b64decode(resp.json().get("wav_b64") or "", validate=True)
-            except (ValueError, AttributeError):
+            except (ValueError, AttributeError, TypeError):
                 problems.append(f"Kahya {safe_url(url)}: unreadable answer")
                 continue
-            if wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
+            if not _is_wav(wav):
                 problems.append(f"Kahya {safe_url(url)}: not a WAV")
                 continue
             return wav
@@ -149,9 +150,20 @@ class LocalTTS:
             with os.fdopen(fd, "wb") as f:
                 f.write(wav_bytes)
             proc = await asyncio.create_subprocess_exec(AFPLAY, path)
-            await proc.wait()
+            try:
+                code = await proc.wait()
+            except asyncio.CancelledError:
+                proc.kill()  # cancelled speech stops, it does not play to the end
+                await proc.wait()
+                raise
+            if code:
+                raise TTSError(f"afplay could not play the audio (exit {code})")
         finally:
             Path(path).unlink(missing_ok=True)
+
+
+def _is_wav(data: bytes) -> bool:
+    return data[:4] == b"RIFF" and data[8:12] == b"WAVE"
 
 
 def _urls(urls: list[str] | None) -> list[str]:
@@ -180,5 +192,5 @@ def make_local_tts(cfg: Config | None = None) -> LocalTTS:
         os.environ.get(KAHYA_URL_ENV) or _configured(cfg, "kahya-tts") or DEFAULT_KAHYA_URL,
         os.environ.get(KAHYA_FALLBACK_ENV, DEFAULT_KAHYA_FALLBACK_URL),
     ]
-    key = next((os.environ[name] for name in POKKA_KEY_ENVS if os.environ.get(name)), None)
+    key = next((key for name in POKKA_KEY_ENVS if (key := os.environ.get(name, "").strip())), None)
     return LocalTTS(backend, pokka, key, kahya)
