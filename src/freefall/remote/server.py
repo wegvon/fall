@@ -349,7 +349,8 @@ class RemoteServer:
     async def stop(self) -> None:
         self.server.should_exit = True
         with suppress(Exception):
-            await asyncio.wait_for(asyncio.shield(self.task), 1.5)
+            async with asyncio.timeout(1.5):
+                await asyncio.shield(self.task)
         if not self.task.done():
             self.task.cancel()
             with suppress(BaseException):

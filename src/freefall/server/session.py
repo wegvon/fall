@@ -719,7 +719,7 @@ class Session:
         finally:
             self.pending.pop(key, None)
             # An unanswered card is over: no remote may show it, nor answer it.
-            if self.pending_confirm is not None and self.pending_confirm.get("confirm_id") == key:
+            if (card := getattr(self, "pending_confirm", None)) is not None and card.get("confirm_id") == key:
                 self.pending_confirm = None
                 self.observe("confirm.resolved", {"confirm_id": key, "approved": False, "expired": True})
 
@@ -741,7 +741,7 @@ class Session:
         future = self.pending.get(key)
         if future and not future.done():
             future.set_result(value)
-        if self.pending_confirm is not None and self.pending_confirm.get("confirm_id") == key:
+        if (card := getattr(self, "pending_confirm", None)) is not None and card.get("confirm_id") == key:
             self.pending_confirm = None
             self.observe("confirm.resolved", {"confirm_id": key, "approved": value is True})
 

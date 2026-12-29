@@ -2323,8 +2323,7 @@ def cmd_serve(args):
                 cfg,
                 on_listening=listening,
                 allow_remote=allow_remote,
-                remote_port=remote_port,
-                remote_host=remote_host,
+                **({"remote_port": remote_port, "remote_host": remote_host} if remote_port else {}),
             )
         )
     except OSError as exc:

@@ -172,7 +172,8 @@ class RemoteBridge:
             waiter = self._waiters[task_id] = _Waiter()
         try:
             with suppress(TimeoutError):
-                await asyncio.wait_for(waiter.ended.wait(), timeout_s)
+                async with asyncio.timeout(timeout_s):
+                    await waiter.ended.wait()
         finally:
             del self._waiters[task_id]
         return {**self.get_status(), "ok": True, "reply": waiter.reply, "error": waiter.error}
