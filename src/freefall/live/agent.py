@@ -26,7 +26,7 @@ from typing import Any
 from PIL import Image, ImageChops
 
 from .. import draw
-from ..audio.utterance import is_stop
+from ..audio.utterance import is_stop, is_stop_tail
 from ..commands import MAX_ACT_LINES, POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..redact import describe_error
@@ -719,7 +719,7 @@ class LiveAgent:
                 await self._held_tail(ev.text)
             # The whole utterance, or its last piece ("wait, " + "stop"): a
             # backend that sends the utterance in pieces gives it as args["last"].
-            if ev.final and self.duplex and (is_stop(ev.text) or is_stop(ev.args.get("last") or "")):
+            if ev.final and self.duplex and (is_stop(ev.text) or is_stop_tail(ev.text, ev.args.get("last") or "")):
                 await self._spoken_stop()
         elif ev.kind == "transcript_out":
             if self.heard_stop:

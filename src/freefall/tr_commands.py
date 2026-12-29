@@ -16,14 +16,13 @@ from .commands import MAX_TYPE_CHARS
 from .instant import (
     DEFAULT_NOTCHES,
     MAX_NOTCHES,
-    MAX_OPEN_CHARS,
     MAX_PAGES,
     NOTCH_PX,
     REPEAT_WINDOW_S,
     Intent,
     is_browser,
 )
-from .open_links import instant_link
+from .open_links import planner_link
 from .platforms import resolve_platform
 
 
@@ -39,10 +38,6 @@ def tr_lower(text: str) -> str:
 # "lütfen aşağı kaydır", "hey fall, yenile": a vocative or a courtesy, not part
 # of the command. Stripped without a space so "fallback" stays a name.
 _POLITE_LEAD = re.compile(r"^(?:lütfen|bir zahmet|hey freefall|hey fall|hey|freefall|fall)(?:[\s,]+|$)")
-# Words that make a phrase a task for the planner: a second clause or verb.
-# "sayfada ara" and "sayfada bul" are matched whole before this runs.
-_COMPLEX = re.compile(r"\b(?:ve|sonra|ardından|içinde|oradan|bak|ara|yaz|gönder|sil)\b|[,;?]")
-
 # One key chord each: (macOS, everywhere else). Nothing is typed.
 _CHORDS = {
     "new_tab": (("cmd", "t"), ("control", "t")),
@@ -59,6 +54,8 @@ _CHORDS = {
 # In every other app these keys do something else (cmd+w closes a document,
 # cmd+f finds in the source): those phrases are only right in a browser.
 _BROWSER_ONLY = frozenset({"new_tab", "close_tab", "reload", "back", "forward", "find"})
+# Not "küçült" and "büyüt": the Turkish Window menus use them for Minimize and
+# Zoom. Not "sonraki sayfaya git": it asks for the next page of results.
 _PHRASES = {
     "yeni sekme": "new_tab",
     "yeni sekme aç": "new_tab",
@@ -70,15 +67,12 @@ _PHRASES = {
     "geri git": "back",
     "önceki sayfaya git": "back",
     "ileri git": "forward",
-    "sonraki sayfaya git": "forward",
     "sayfada bul": "find",
     "sayfada ara": "find",
     "geri al": "undo",
     "bunu geri al": "undo",
     "yakınlaştır": "zoom_in",
-    "büyüt": "zoom_in",
     "uzaklaştır": "zoom_out",
-    "küçült": "zoom_out",
     "ekran görüntüsü": "screenshot",
     "ekran görüntüsü al": "screenshot",
 }
@@ -115,11 +109,23 @@ _OPEN_AFTER = re.compile(r"^(?P<t>.+?)\s+aç$")
 _OPEN_BEFORE = re.compile(r"^aç\s+(?P<t>.+)$")
 # Only the accusative after an apostrophe: "Safari'yi aç" is the app, while
 # "Chrome'da aç" ("open it in Chrome") is a task.
-_ACCUSATIVE = re.compile(r"'(?:y|n)?[ıiuü]$")
-_NAME = re.compile(r"^[\w .&+~/-]+$")
-# "bir şey aç", "bu pencereyi aç": no app goes by an article or a pronoun.
-_VAGUE = re.compile(r"^(?:bir|bu|şu|her|biraz)\b|\bşey\b")
-_NOT_A_TARGET = frozenset({"sekme", "yeni sekme", "pencere", "yeni pencere", "pencereyi"})
+_ACCUSATIVE = re.compile(r"(?:y|n)?[ıiuü]")
+# "aç" is also "turn on", "play" and "turn up" ("sesi aç", "Wi-Fi'yi aç"), so
+# only a name listed here is an app; any other goes to the planner. The client
+# matches names in any case and "Chrome" to Google Chrome.
+_APPS = {
+    name.lower(): name
+    for name in (
+        "Safari|Chrome|Google Chrome|Firefox|Edge|Microsoft Edge|Brave|Arc|Opera|Vivaldi"
+        "|Finder|Terminal|iTerm|Ghostty|Warp|Mail|Spotlight|TextEdit|Xcode|Photoshop|Illustrator"
+        "|Visual Studio Code|VS Code|VSCode|Cursor|Zed|IntelliJ IDEA|PyCharm|WebStorm|Android Studio|Docker|Postman"
+        "|Slack|Discord|Telegram|WhatsApp|Signal|Zoom|Microsoft Teams|Teams|Skype|FaceTime"
+        "|Spotify|VLC|Steam|Notion|Obsidian|Linear|Figma|Canva|Trello|Todoist"
+        "|Word|Microsoft Word|Excel|Microsoft Excel|PowerPoint|Microsoft PowerPoint|Outlook|Microsoft Outlook"
+        "|Keynote|ChatGPT|Claude|1Password"
+        "|YouTube|GitHub|Gmail|Google Drive|Google Docs|Google Maps|Wikipedia|Reddit|LinkedIn"
+    ).split("|")
+}
 # Turkish names of the apps and folders the clients resolve themselves.
 _ALIASES = {
     "hesap makinesi": "Calculator",
@@ -133,6 +139,8 @@ _ALIASES = {
     "belgeler": "Documents",
     "uygulamalar": "Applications",
 }
+# No app of this name elsewhere: the planner finds what the computer has.
+_MAC_ONLY = frozenset({"Notes", "Calendar", "System Settings", "Safari"})
 # Suffixes that ride on an alias: "hesap makine(sini)", "tarayıcı(yı)".
 _SUFFIXES = frozenset(
     "i ı u ü yi yı yu yü ni nı nu nü si sı su sü ini ını unu ünü sini sını sunu sünü a e ya ye na ne".split()
@@ -150,24 +158,19 @@ def _alias(target: str) -> str | None:
     return None
 
 
-def _open_intent(target: str) -> Intent | None:
+def _open_intent(target: str, platform: str | None, app: str | None) -> Intent | None:
     """`Intent("open")` for the app, folder or address in the target."""
-    target = target.strip()
-    if target.count("'") > 1:
-        return None  # two nouns: "Chrome'da GitHub'ı"
-    if "'" in target:
-        if not _ACCUSATIVE.search(target):
-            return None
-        target = target.split("'")[0].strip()
-    if not target or target in _NOT_A_TARGET or _VAGUE.search(target):
+    name, apostrophe, suffix = target.partition("'")
+    if apostrophe and not _ACCUSATIVE.fullmatch(tr_lower(suffix)):
         return None
-    if app := _alias(target):
-        return Intent("open", text=app)
-    if link := instant_link(target):
-        return Intent("open", text=link)
-    if len(target) > MAX_OPEN_CHARS or len(target.split()) > 4 or not _NAME.match(target):
-        return None
-    return Intent("open", text=target)
+    low = tr_lower(name)
+    # English names have no ı: "LinkedIn" and "LİNKEDİN" are both linkedin.
+    known = _alias(low) or _APPS.get(low.replace("ı", "i"))
+    if known:
+        return None if known in _MAC_ONLY and resolve_platform(platform) != "macos" else Intent("open", text=known)
+    # The planner's rule, not instant_link: "main.py" is a file, not a site.
+    link = name if re.match(r"https?://\S+$", name, re.I) else planner_link(name, app)
+    return Intent("open", text=link) if link else None
 
 
 def _pages(word: str | None) -> float | None:
@@ -201,17 +204,19 @@ def match_tr(
     raw = unicodedata.normalize("NFC", text).strip()
     if not raw or "\n" in raw or len(raw) > MAX_TYPE_CHARS + 16:
         return None
-    s = tr_lower(raw)
-    while m := _POLITE_LEAD.match(s):
-        s = s[m.end() :].lstrip()
+    # `raw` keeps its spelling for an address (a path has upper case); the
+    # phrases match its Turkish lower case `s`, letter for letter.
+    raw = " ".join(re.sub("[’ʼ]", "'", raw).split())
+    while m := _POLITE_LEAD.match(tr_lower(raw)):
+        raw = raw[m.end() :]
     # Quoted words are text to act on, never a shortcut. The apostrophe is
     # left out: Turkish writes app cases with it ("Safari'yi").
-    if not s or any(q in s for q in '"“”«»'):
+    if any(q in raw for q in '"“”«»'):
         return None
-    s = s.rstrip("!? ")
-    if "://" not in s:  # a dictated stop, not the address's own dots
-        s = s.rstrip(" .")
-    s = " ".join(s.split())
+    raw = raw.rstrip("!? ")
+    if "://" not in raw or raw.lower().endswith("ç."):  # a dictated stop, not the address's own dots
+        raw = raw.rstrip(" .")
+    s = tr_lower(raw)
     if not s:
         return None
 
@@ -241,9 +246,6 @@ def match_tr(
         keys = _CHORDS[chord][0 if resolve_platform(platform) == "macos" else 1]
         return Intent("press", keys=keys) if keys else None
 
-    if _COMPLEX.search(s):
-        return None
-
     if m := _SCROLL.match(s):
         sign = 1 if m.group(2).startswith("aşağı") else -1
         word = m.group(1) or m.group(3)
@@ -265,5 +267,5 @@ def match_tr(
             return Intent("scroll", pages=pages if m.group("d") == "aşağı" else -pages)
 
     if m := _OPEN_AFTER.match(s) or _OPEN_BEFORE.match(s):
-        return _open_intent(m.group("t"))
+        return _open_intent(raw[m.start("t") : m.end("t")], platform, app)
     return None

@@ -3,14 +3,19 @@ the same `instant.Intent` the English phrases produce, so the safety gate and
 mode decide them like any line. Anything that reads like a multi-step task
 stays with the planner. Also the Turkish stop words and the prompt hint."""
 
+import asyncio
 import unicodedata
 
 import pytest
+from brain_host import as_brain_host
 
 from freefall import instant, tr_commands
-from freefall.audio.utterance import is_stop
+from freefall.audio.utterance import is_stop, is_stop_tail
 from freefall.brain.prompt import TURKISH_MIX_PROMPT, system_prompt
+from freefall.commands import parse_line
+from freefall.decide.fake import FakeDecider
 from freefall.instant import DEFAULT_NOTCHES, NOTCH_PX, Intent
+from freefall.safety.gate import CLOSE_REASON, SafetyGate
 
 NOW = 1000.0
 RECENT_SCROLL = (NOW - 2.0, 0, 360)  # (time, dx, dy) of the last scroll
@@ -64,9 +69,7 @@ def test_a_scroll_becomes_notches_of_the_frame(text, notches):
     assert got.dy == notches * NOTCH_PX, text
 
 
-@pytest.mark.parametrize(
-    "text", ["0 satır aşağı kaydır", "31 satır aşağı kaydır", "aşağı kaydırma", "kaydır aşağı"]
-)
+@pytest.mark.parametrize("text", ["0 satır aşağı kaydır", "31 satır aşağı kaydır", "aşağı kaydırma", "kaydır aşağı"])
 def test_a_scroll_outside_the_limits_goes_to_the_model(text):
     assert tr_commands.match_tr(text) is None
 
@@ -97,9 +100,7 @@ def test_a_page_past_the_limit_goes_to_the_model():
 
 # ---------------------------------------------------------------------- repeat
 def test_repeat_and_a_little_more_need_a_scroll_just_before():
-    assert tr_commands.match_tr("tekrarla", last_scroll=RECENT_SCROLL, now=NOW) == Intent(
-        "repeat", dx=0, dy=360
-    )
+    assert tr_commands.match_tr("tekrarla", last_scroll=RECENT_SCROLL, now=NOW) == Intent("repeat", dx=0, dy=360)
     assert tr_commands.match_tr("biraz daha", last_scroll=RECENT_SCROLL, now=NOW) == Intent(
         "repeat", dx=0, dy=360, scale=0.5
     )
@@ -112,9 +113,7 @@ def test_a_repeat_without_a_recent_scroll_is_not_a_command(text):
 
 
 def test_one_more_page_repeats_a_recent_scroll_and_is_a_page_otherwise():
-    assert tr_commands.match_tr("bir sayfa daha", last_scroll=RECENT_SCROLL, now=NOW) == Intent(
-        "repeat", dx=0, dy=360
-    )
+    assert tr_commands.match_tr("bir sayfa daha", last_scroll=RECENT_SCROLL, now=NOW) == Intent("repeat", dx=0, dy=360)
     assert tr_commands.match_tr("bir sayfa daha") == Intent("scroll", pages=1.0)
 
 
@@ -154,13 +153,10 @@ PHRASES = [
     ("geri git", "geri git"),
     ("önceki sayfaya git", "geri git"),
     ("ileri git", "ileri git"),
-    ("sonraki sayfaya git", "ileri git"),
     ("geri al", "geri al"),
     ("bunu geri al", "geri al"),
     ("yakınlaştır", "yakınlaştır"),
-    ("büyüt", "yakınlaştır"),
     ("uzaklaştır", "uzaklaştır"),
-    ("küçült", "uzaklaştır"),
 ]
 
 
@@ -181,6 +177,21 @@ def test_a_browser_chord_is_not_one_elsewhere(text):
     and "yeni sekme aç" is not the name of an app either."""
     assert tr_commands.match_tr(text, platform="macos", app="Notes") is None
     assert tr_commands.match_tr(text, platform="macos", app=None) is None
+
+
+@pytest.mark.parametrize("app", [None, "com.apple.Safari", "com.apple.TextEdit"])
+def test_the_close_tab_chord_still_asks_at_the_gate(monkeypatch, app):
+    """The app in front can change after the match: cmd+w is confirmed anyway."""
+    as_brain_host(monkeypatch, "macos")
+    cmd = parse_line(instant.plan(tr_commands.match_tr("sekmeyi kapat", platform="macos", app="Safari"), 100, 100)[0])
+    gate = SafetyGate(FakeDecider({"risk": 0}), platform="macos", confirmations=False)
+
+    async def verdict():
+        v = await gate.assess(cmd, None, "Task: sekmeyi kapat\nRecent: ", app=app, held=())
+        return await gate.finalize(cmd, v)
+
+    v = asyncio.run(verdict())
+    assert v.action == "confirm" and v.reason.startswith(CLOSE_REASON)
 
 
 def test_tab_zoom_undo_and_screenshot():
@@ -204,13 +215,13 @@ def test_clicks():
 @pytest.mark.parametrize(
     "text, want",
     [
-        ("Safari aç", "safari"),
-        ("aç Safari", "safari"),
-        ("Safari'yi aç", "safari"),  # apostrophe + accusative
-        ("Chrome'u aç", "chrome"),
-        ("Slack'i aç", "slack"),
-        ("Spotify'ı aç", "spotify"),
-        ("Terminal aç", "terminal"),
+        ("Safari aç", "Safari"),
+        ("aç Safari", "Safari"),
+        ("Safari'yi aç", "Safari"),  # apostrophe + accusative
+        ("Chrome'u aç", "Chrome"),
+        ("Slack'i aç", "Slack"),
+        ("Spotify'ı aç", "Spotify"),
+        ("Terminal aç", "Terminal"),
         ("Hesap makinesini aç", "Calculator"),
         ("Notları aç", "Notes"),
         ("Takvimi aç", "Calendar"),
@@ -225,10 +236,27 @@ def test_clicks():
         ("github.com aç", "https://github.com"),
         ("https://github.com aç", "https://github.com"),
         ("github.com aç.", "https://github.com"),
+        ("https://github.com aç.", "https://github.com"),
+        ("github.com/Foo/Bar aç", "https://github.com/Foo/Bar"),  # a path keeps its case
+        ("GITHUB.COM aç", "https://GITHUB.COM"),
+        # ’ as macOS types it, and a capital I that is not a Turkish ı
+        ("Safari’yi aç", "Safari"),
+        ("LİNKEDİN’İ AÇ", "LinkedIn"),
+        ("LinkedIn'i aç", "LinkedIn"),
+        ("IntelliJ IDEA'yı aç", "IntelliJ IDEA"),
+        ("SPOTIFY'I AÇ", "Spotify"),
     ],
 )
 def test_open_maps_turkish_names_suffixes_and_addresses(text, want):
-    assert tr_commands.match_tr(text) == Intent("open", text=want)
+    assert tr_commands.match_tr(text, platform="macos") == Intent("open", text=want)
+    nfd = unicodedata.normalize("NFD", text)
+    assert tr_commands.match_tr(nfd, platform="macos") == Intent("open", text=want)
+
+
+def test_a_mac_app_is_not_opened_on_another_platform():
+    for text in ("Tarayıcıyı aç", "Ayarları aç", "Notları aç", "Safari'yi aç"):
+        assert tr_commands.match_tr(text, platform="windows") is None, text
+    assert tr_commands.match_tr("Hesap makinesini aç", platform="windows") == Intent("open", text="Calculator")
 
 
 @pytest.mark.parametrize(
@@ -250,6 +278,31 @@ def test_open_maps_turkish_names_suffixes_and_addresses(text, want):
         # not a name an app has
         "yeni pencere aç",
         "bir şey aç",
+        "zamanlayıcıyı durdur",
+        "Safari'de ayarlara git",
+        "Chrome’da GitHub’ı aç",
+        "Safari'yi kapat Chrome'u aç",
+        "safari kapat chrome aç",
+        # "aç" as turn on, play, turn up
+        "sesi aç",
+        "müzik aç",
+        "ışığı aç",
+        "Wi-Fi'yi aç",
+        "Bluetooth'u aç",
+        "karanlık modu aç",
+        # something on the screen, not an app
+        "ilk sonucu aç",
+        "son PR'ı aç",
+        "link'i aç",
+        "yeni not aç",
+        "yeni sekmede GitHub'ı aç",
+        "safaride github aç",
+        "main.py aç",
+        "todo: rapor aç",
+        # minimize and zoom in the Window menu; the next page of results
+        "küçült",
+        "büyüt",
+        "sonraki sayfaya git",
     ],
 )
 def test_a_task_stays_with_the_planner(text):
@@ -275,6 +328,7 @@ def test_english_still_matches_first_and_keeps_its_spelling():
         "Dur.",
         "Durdur!",
         "Dur artık",
+        "DUR ARTIK",
         "İptal",
         "IPTAL",
         "İptal et",
@@ -293,9 +347,36 @@ def test_a_turkish_stop_is_a_stop(text):
     assert is_stop(text)
 
 
-@pytest.mark.parametrize("text", ["bekleme odası", "dur tahmin et", "fall asleep", "kes sesini aç", "Yeterince iyi"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "bekleme odası",
+        "dur tahmin et",
+        "fall asleep",
+        "kes sesini aç",
+        "Yeterince iyi",
+        "5 saniye bekle",
+        "zamanlayıcıyı durdur",
+        "siparişi iptal et",
+        "yeter ki aç",
+    ],
+)
 def test_a_turkish_sentence_about_stopping_is_not_a_stop(text):
     assert not is_stop(text)
+
+
+@pytest.mark.parametrize(
+    "text, last, stop",
+    [
+        ("zamanlayıcıyı durdur", " durdur", False),
+        ("5 saniye bekle.", " bekle.", False),
+        ("bir dakika, dur", " dur", True),
+        ("durdur", "durdur", True),
+        ("wait stop", " stop", True),
+    ],
+)
+def test_the_last_live_piece_is_a_stop_unless_it_ends_a_turkish_request(text, last, stop):
+    assert is_stop_tail(text, last) is stop
 
 
 def test_the_turkish_prompt_explains_the_mixed_language():
