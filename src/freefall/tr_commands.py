@@ -213,7 +213,7 @@ def match_tr(
     # left out: Turkish writes app cases with it ("Safari'yi").
     if any(q in raw for q in '"“”«»'):
         return None
-    raw = raw.rstrip("!? ")
+    raw = raw.rstrip("!?, ")
     if "://" not in raw or raw.lower().endswith("ç."):  # a dictated stop, not the address's own dots
         raw = raw.rstrip(" .")
     s = tr_lower(raw)

@@ -12,18 +12,9 @@ vardır: bkz. [IPHONE_REMOTE.md](IPHONE_REMOTE.md).
 
 Her profilde ortak olan tek bayrak: `--stt-language tr`. Türkçe ipucunu planlayıcı
 istemine ekler ve istemin **başını** değiştirmez; böylece KV-cache öneki aynı
-kalır (aşağıdaki `eval_tr.py --offline` bunu ölçer).
-
-**`--stt local-asr` için bir satır daha gerekir.** `freefall serve`, `local-asr`'ı
-anahtarsız sayıp Mac'teki bas-konuşu kapatır; `DEEPSEEK_API_KEY` tanımlıysa sesi
-`deepseek:asr` bulutuna yollar. Ağ geçidi anahtar istemese de değişkeni doldur:
-
-```bash
-export FREEFALL_LOCAL_ASR_API_KEY=unused   # boş olmayan herhangi bir değer
-```
-
-Doğrulama: açılışta `speech-to-text local-asr has no key` notu **görünmemeli**.
-iPhone'dan gelen ses bu ayardan etkilenmez; her zaman lokal Whisper'a gider.
+kalır (aşağıdaki `eval_tr.py --offline` bunu ölçer). `--stt local-asr` anahtarsızdır
+(isteğe bağlı `FREEFALL_LOCAL_ASR_API_KEY` yalnızca `core-asr.turel.se` gibi
+anahtarlı bir yedeğe bağlanırken gerekir).
 
 ## Profil 1 (Önerilen — `$0` ek maliyet)
 
@@ -32,7 +23,6 @@ Model, ChatGPT aboneliğinle Codex CLI üzerinden koşar; ses lokal Whisper'da k
 ```bash
 # 1. Lokal Whisper: ev ağındaki kutu (kapalıysa asr.turel.se yedeği)
 export FREEFALL_LOCAL_ASR_URL=http://192.168.1.231:8092
-export FREEFALL_LOCAL_ASR_API_KEY=unused
 
 # 2. Türkçe ses: Pokka anahtarı varsa Pokka, yoksa Kahya! devreye girer
 export FREEFALL_TTS_BACKEND=auto
@@ -60,7 +50,6 @@ export FREEFALL_ALLOW_CLEARTEXT_BASE_URL=1   # http:// LAN adresi için şart
 # export FREEFALL_OPENAI_COMPATIBLE_BASE_URL=https://llm.turel.se/v1
 
 export FREEFALL_LOCAL_ASR_URL=http://192.168.1.231:8092
-export FREEFALL_LOCAL_ASR_API_KEY=unused
 export FREEFALL_TTS_BACKEND=auto
 # Boş = internet yedeği yok (varsayılan: asr.turel.se ve tts.turel.se)
 export FREEFALL_LOCAL_ASR_FALLBACK_URL=
@@ -92,7 +81,6 @@ Tek anahtar, bulut model, en hızlı kurulum.
 ```bash
 export DEEPSEEK_API_KEY=...            # vault'tan
 export FREEFALL_LOCAL_ASR_URL=http://192.168.1.231:8092
-export FREEFALL_LOCAL_ASR_API_KEY=unused   # yoksa ses deepseek:asr'a gider
 
 freefall serve --provider deepseek:deepseek-flash --stt local-asr --stt-language tr --remote-port 8766
 ```

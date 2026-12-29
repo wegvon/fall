@@ -477,3 +477,13 @@ def test_doctor_names_both_gateways_and_asks_for_nothing(monkeypatch, spec):
         monkeypatch.delenv(name, raising=False)
     line, fix = cli.voice_check(Config(stt=spec))
     assert fix is None and f"{LAN_ASR}, then {PUBLIC_ASR}" in line
+
+
+@pytest.mark.parametrize("spec", ["local-asr", "local-asr:whisper", "turel-whisper"])
+def test_serve_notes_treats_local_asr_as_keyless(monkeypatch, spec):
+    monkeypatch.delenv("FREEFALL_LOCAL_ASR_API_KEY", raising=False)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    assert cli._key_vendor(spec) is None
+    notes = cli.serve_notes(Config(provider="deepseek:deepseek-flash", decider="local", stt=spec))
+    assert not any("has no key" in n and spec in n for n in notes)
+    assert not any("deepseek:asr" in n for n in notes)
