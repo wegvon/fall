@@ -1,0 +1,200 @@
+"""The iPhone remote's view of the brain's active session.
+
+The bridge never runs a command itself: everything goes through the session,
+so SafetyGate, redact.py and the mode checks apply exactly as they do to the
+Mac app. It only translates session events into small states an iPhone can
+draw, and hands confirmations back by id.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+from contextlib import suppress
+
+from PIL import Image
+
+from ..redact import redact_value
+
+# The label a session keeps (Session.label) as the state the phone shows.
+_LABELS = {
+    "Listening": "listening",
+    "Paused": "listening",
+    "Thinking": "thinking",
+    "Working": "acting",
+    "Waiting for you": "confirm_required",
+}
+
+
+class RemoteBridge:
+    def __init__(self, hub):
+        self.hub = hub
+        self._session = None
+        self._state = "offline"
+        self._reply = ""
+        self._error = ""
+        self._settled: asyncio.Event | None = None
+        self._queues: set[asyncio.Queue] = set()
+
+    # -- the session this remote drives
+
+    def session(self):
+        """Follow the Hub: the app may reconnect, which makes a new session."""
+        s = self.hub.active_session()
+        if s is not self._session:
+            if self._session is not None:
+                self._session.remove_observer(self._observe)
+            self._session = s
+            if s is not None:
+                s.add_observer(self._observe)
+                self._state = _LABELS.get(s.status, "listening") if s.status else "listening"
+            else:
+                self._state = "offline"
+        return s
+
+    # -- session events (called in the brain's loop, never awaited)
+
+    def _observe(self, kind, data) -> None:
+        if kind == "confirm.request":
+            self._state = "confirm_required"
+            self._settle()
+            self._publish({"type": "confirm_required", **{k: data[k] for k in ("confirm_id", "summary") if k in data}})
+        elif kind == "confirm.resolved":
+            self._publish(
+                {
+                    "type": "confirm_resolved",
+                    "confirm_id": data.get("confirm_id"),
+                    "approved": data.get("approved") is True,
+                }
+            )
+            self.publish_status()
+        elif kind == "say":
+            self._reply = str(data.get("text", ""))
+            self._state = "done"
+            self._settle()
+            self._publish({"type": "reply", "text": self._reply, "state": self._state})
+        elif kind == "computer.label.updated":
+            state = _LABELS.get(data.get("label"))
+            if state and state != self._state:
+                self._state = state
+                self.publish_status()
+        elif kind == "task.updated":
+            if data.get("state") in ("done", "stopped"):
+                self._state = "done"
+                self._settle()
+                self.publish_status()
+        elif kind == "error":
+            self._error = str(data.get("message", ""))
+            self._state = "error"
+            self._settle()
+            self._publish({"type": "error", "message": self._error, "state": self._state})
+
+    def _settle(self) -> None:
+        if self._settled is not None:
+            self._settled.set()
+
+    # -- what the phone asks for
+
+    def get_status(self) -> dict:
+        s = self.session()
+        if s is None:
+            return {
+                "online": False,
+                "state": "offline",
+                "mode": "",
+                "task": "",
+                "pending_confirm": None,
+                "reply": "",
+                "error": "",
+            }
+        return {
+            "online": True,
+            "state": self._state,
+            "mode": s.mode,
+            "task": self._task(s),
+            "pending_confirm": s.pending_confirm,
+            "reply": self._reply,
+            "error": self._error,
+        }
+
+    @staticmethod
+    def _task(s) -> str:
+        task = s.tasks.get(s.current) if getattr(s, "current", None) is not None else None
+        return task.title if task is not None else ""
+
+    async def submit_command(self, text: str, *, spoken: bool = False, wait: bool = False, timeout_s: float = 45.0):
+        s = self.session()
+        if s is None:
+            return {**self.get_status(), "ok": False}
+        text = (text or "").strip()
+        if not text:
+            raise ValueError("empty command")
+        self._settled = asyncio.Event()
+        self._error = ""
+        try:
+            # The app's own paths: a spoken line is heard, a typed one is planned.
+            if spoken:
+                await s.heard(text)
+            else:
+                await s.start(text, user=True, typed=True)
+        except Exception as exc:
+            self._error = str(redact_value(str(exc)) or exc.__class__.__name__)
+            self._state = "error"
+            self._settle()
+            return {**self.get_status(), "ok": False}
+        if wait:
+            with suppress(TimeoutError):
+                await asyncio.wait_for(self._settled.wait(), timeout_s)
+        return {**self.get_status(), "ok": True}
+
+    async def reply_confirm(self, confirm_id: str, approved: bool) -> dict:
+        s = self.session()
+        if s is None:
+            return {**self.get_status(), "ok": False}
+        pending = s.pending_confirm
+        # Only the card that is open can be answered, and only by its id.
+        if not pending or pending.get("confirm_id") != confirm_id:
+            return {**self.get_status(), "ok": False, "error": "no such confirmation"}
+        s.resolve(confirm_id, bool(approved))
+        return {**self.get_status(), "ok": True, "approved": bool(approved)}
+
+    async def emergency_stop(self) -> dict:
+        s = self.session()
+        if s is None:
+            return {**self.get_status(), "ok": False}
+        await s.stop(reason="Remote emergency stop")
+        return {**self.get_status(), "ok": True}
+
+    def get_preview_jpeg(self, max_edge: int = 720, quality: int = 55) -> bytes | None:
+        s = self.session()
+        frame = s.ring.newest() if s is not None else None
+        if frame is None or not frame.jpeg:
+            return None
+        try:
+            image = Image.open(io.BytesIO(frame.jpeg))
+            image.thumbnail((max_edge, max_edge))
+            out = io.BytesIO()
+            image.convert("RGB").save(out, "JPEG", quality=quality)
+        except OSError:
+            return None
+        return out.getvalue()
+
+    # -- push to the connected phones
+
+    def subscribe(self) -> asyncio.Queue:
+        queue: asyncio.Queue = asyncio.Queue(maxsize=64)
+        self._queues.add(queue)
+        return queue
+
+    def unsubscribe(self, queue: asyncio.Queue) -> None:
+        self._queues.discard(queue)
+
+    def _publish(self, message: dict) -> None:
+        for queue in list(self._queues):
+            try:
+                queue.put_nowait(message)
+            except asyncio.QueueFull:
+                pass  # a phone that stopped reading misses events, never blocks the brain
+
+    def publish_status(self) -> None:
+        self._publish({"type": "status", **self.get_status()})
