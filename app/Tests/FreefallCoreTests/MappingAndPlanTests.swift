@@ -12,6 +12,21 @@ import Testing
         #expect(w2 == 800 && h2 == 600)
     }
 
+    @Test func frameSizePreservesShortEdgeOnUltrawide() {
+        // 32:9 super-ultrawide (5120x1440) -> 2560x720 instead of blurry 1280x360
+        let (w32, h32) = Mapping.frameSize(widthPt: 5120, heightPt: 1440, scale: 1)
+        #expect(w32 == 2560)
+        #expect(h32 == 720)
+        // 21:9 ultrawide (3440x1440) -> 1720x720
+        let (w21, h21) = Mapping.frameSize(widthPt: 3440, heightPt: 1440, scale: 1)
+        #expect(w21 == 1720)
+        #expect(h21 == 720)
+        // Explicit custom maxEdge override is still respected
+        let (wc, hc) = Mapping.frameSize(widthPt: 5120, heightPt: 1440, scale: 1, maxEdge: 1000)
+        #expect(wc == 1000)
+        #expect(hc == 281)
+    }
+
     @Test func toGlobalAndBack() {
         let m = Mapping(shotW: 1280, shotH: 831, display: main)
         let p = m.toGlobal(640, 415)

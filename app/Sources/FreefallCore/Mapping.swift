@@ -44,10 +44,21 @@ public struct Mapping: Equatable, Sendable {
     }
 
     /// Size of a frame whose long edge is capped at `maxEdge` pixels.
+    /// Ultrawide displays (aspect >= 2.2:1) using the default 1280 cap would
+    /// shrink below 580 px tall (e.g. 1280x360 on a 32:9 monitor), making UI
+    /// text unreadable; give them up to 720 px on the short edge (capped at
+    /// 2560 px long) while keeping standard displays at `maxEdge`.
     public static func frameSize(widthPt: Double, heightPt: Double, scale: Double, maxEdge: Int = 1280) -> (Int, Int) {
         let pw = widthPt * scale, ph = heightPt * scale
         let long = max(pw, ph)
-        let k = long > Double(maxEdge) ? Double(maxEdge) / long : 1.0
+        let short = min(pw, ph)
+        let effectiveMax: Int
+        if maxEdge == 1280, short > 0, long / short >= 2.2 {
+            effectiveMax = min(2560, Int((720.0 * long / short).rounded()))
+        } else {
+            effectiveMax = maxEdge
+        }
+        let k = long > Double(effectiveMax) ? Double(effectiveMax) / long : 1.0
         return (max(1, Int((pw * k).rounded())), max(1, Int((ph * k).rounded())))
     }
 
