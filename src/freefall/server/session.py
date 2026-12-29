@@ -711,7 +711,16 @@ class Session:
     async def request(self, key, kind, timeout, **data):
         future = self.pending[key] = asyncio.get_running_loop().create_future()
         try:
-            await self.emit(kind, **data)
+            remote_only = (
+                kind == "confirm.request"
+                and callable(cb := getattr(self, "remote_confirm_only", None))
+                and cb()
+            )
+            if remote_only:
+                self.pending_confirm = dict(data)
+                self.observe(kind, data)
+            else:
+                await self.emit(kind, **data)
             async with asyncio.timeout(timeout):
                 return await future
         except TimeoutError:

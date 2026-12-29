@@ -164,6 +164,8 @@ def create_remote_app(bridge: RemoteBridge, token: str, *, asr=None, tts=None, a
             return JSONResponse({"error": "empty command"}, status_code=400)
         # A voice needs the reply, so asking for one waits for it.
         result = await bridge.submit_command(text, spoken=spoken, wait=wait or wants_tts)
+        if spoken:
+            result["transcript"] = text
         if wants_tts and tts is not None and result.get("reply"):
             try:
                 if voice := await tts.synthesize(result["reply"]):  # b"": the backend is off

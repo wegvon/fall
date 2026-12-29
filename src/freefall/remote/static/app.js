@@ -42,6 +42,7 @@ function say(text, kind = "") {
   line.className = kind;
   line.textContent = text;
   $("feed").prepend(line);
+  return line;
 }
 
 // An <audio src> cannot send the token, so the voice is fetched like the preview.
@@ -80,6 +81,7 @@ function showGate(confirm) {
   state.confirmId = confirm.confirm_id;
   $("gate-summary").textContent = confirm.summary || "Bu komut onay istiyor.";
   $("gate").classList.remove("hidden");
+  $("gate").scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
 function hideGate() {
@@ -153,10 +155,12 @@ async function sendRecording(blob) {
   const form = new FormData();
   form.append("audio", blob, blob.type.includes("mp4") ? "kayit.m4a" : "kayit.webm");
   if ($("tts-toggle").checked) form.append("tts", "1");
-  say("🎙 kayıt gönderildi", "me");
+  const bubble = say("🎙 dinleniyor...", "me");
   try {
     const response = await api("/v1/remote/command", { method: "POST", body: form });
-    showResult(await response.json());
+    const result = await response.json();
+    if (result.transcript) bubble.textContent = `🎙 ${result.transcript}`;
+    showResult(result);
   } catch (error) {
     say(error.message, "err");
   }

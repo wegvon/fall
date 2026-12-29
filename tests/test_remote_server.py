@@ -843,3 +843,49 @@ def test_done_summary_reaches_the_phone_when_no_say_or_answer_was_emitted():
     with TestClient(app) as client:
         body = client.post("/v1/remote/command", headers=AUTH, json={"text": "Safari'yi aç", "wait": True}).json()
         assert body["reply"] == "Safari açıldı."
+
+
+def test_remote_task_confirms_only_on_the_connected_phone_and_not_mac_countdown():
+    async def run():
+        emitted_to_mac: list[str] = []
+
+        class RecordingWs:
+            async def send(self, raw):
+                emitted_to_mac.append(json.loads(raw)["type"])
+
+        session = Session(Config(provider="fake:demo", decider="local"), ws=RecordingWs())
+        hub = FakeHub(session)
+        bridge = RemoteBridge(hub)
+        queue = bridge.subscribe()
+        try:
+            session.user_tasks.add(7)
+            session.current = 7
+            bridge.session()
+            bridge._remote_tasks.add(7)
+
+            ask = asyncio.create_task(session.request("cid-1", "confirm.request", 60, confirm_id="cid-1", summary="Sil"))
+            card = await queue.get()
+            assert card["type"] == "confirm_required" and card["confirm_id"] == "cid-1"
+            # Mac app was NOT sent the 5-10 s auto-expiring confirm pill
+            assert "confirm.request" not in emitted_to_mac
+
+            res = await bridge.reply_confirm("cid-1", True)
+            assert res["ok"] is True
+            assert await ask is True
+        finally:
+            bridge.unsubscribe(queue)
+            await session.close()
+
+    asyncio.run(run())
+
+
+def test_voice_command_returns_transcript():
+    app, _ = app_for(asr=FakeAsr())
+    with TestClient(app) as client:
+        reply = client.post(
+            "/v1/remote/command",
+            headers=AUTH,
+            files={"audio": ("kayit.m4a", b"audio", "audio/mp4")},
+        )
+        assert reply.status_code == 200
+        assert reply.json()["transcript"] == "ekranı özetle"
