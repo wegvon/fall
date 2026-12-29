@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Freefall" />
+    <meta name="theme-color" content="#0b0f14" />
+    <link rel="manifest" href="/static/manifest.json" />
+    <link rel="apple-touch-icon" href="/static/icon.svg" />
+    <link rel="stylesheet" href="/static/styles.css" />
+    <title>Freefall Uzaktan</title>
+  </head>
+  <body>
+    <header>
+      <div id="pill" class="pill" data-state="offline"><span class="dot"></span><span id="pill-text">Bağlanıyor…</span></div>
+      <button id="stop" class="stop" type="button">ACİL STOP</button>
+    </header>
+
+    <main>
+      <section id="gate" class="card gate hidden" aria-live="assertive">
+        <h2>SafetyGate onayı</h2>
+        <p id="gate-summary"></p>
+        <div class="gate-actions">
+          <button id="gate-deny" class="deny" type="button">Reddet</button>
+          <button id="gate-approve" class="approve" type="button">Onayla</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <button id="preview-toggle" class="link" type="button" aria-expanded="false">
+          Mac Ekran Önizleme
+        </button>
+        <img id="preview" class="preview hidden" alt="Mac ekranı" />
+      </section>
+
+      <section class="card">
+        <div class="row">
+          <span class="label">Yanıtlar</span>
+          <label class="toggle"><input id="tts-toggle" type="checkbox" checked /> Türkçe ses</label>
+        </div>
+        <div id="feed" class="feed" aria-live="polite"></div>
+      </section>
+
+      <section class="chips" id="chips">
+        <button type="button">Ekranı özetle</button>
+        <button type="button">Safari'yi aç</button>
+        <button type="button">Müziği duraklat</button>
+        <button type="button">Ne yapıyorsun?</button>
+      </section>
+    </main>
+
+    <footer>
+      <button id="record" class="record" type="button">Bas-Konuş</button>
+      <form id="text-form" class="textbar">
+        <input id="text" type="text" placeholder="Yaz veya söyle…" autocomplete="off" />
+        <button type="submit">Gönder</button>
+      </form>
+    </footer>
+
+    <audio id="player" hidden></audio>
+    <script src="/static/app.js"></script>
+  </body>
+</html>

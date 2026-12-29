@@ -478,6 +478,11 @@ class Session:
         self.serial = 0
         self.sent_cmd_id = None  # the last cmd_id sent in computer.commands (dispatch.py)
         self.pending = {}
+        # In-process listeners of the events this session emits (the iPhone
+        # remote's bridge): called with (kind, data), never awaited.
+        self._event_observers: list = []
+        # The open confirm.request, so a remote can see it and answer it by id.
+        self.pending_confirm: dict | None = None
         self.audio = bytearray()
         # Push to talk ran past MAX_TALK_S: the rest is dropped and input.audio.end says so.
         self.audio_overflow = False
@@ -646,7 +651,27 @@ class Session:
         self.decider_refused_said = cls
         await self.emit("say", text=decider_failure.ask_notice(cls))
 
+    def add_observer(self, cb) -> None:
+        if cb not in self._event_observers:
+            self._event_observers.append(cb)
+
+    def remove_observer(self, cb) -> None:
+        with suppress(ValueError):
+            self._event_observers.remove(cb)
+
+    def observe(self, kind, data) -> None:
+        """Hand one event to the observers. A failing observer never breaks
+        the session or the client's stream."""
+        if kind == "confirm.request":
+            self.pending_confirm = dict(data)
+        for cb in list(self._event_observers):
+            try:
+                cb(kind, data)
+            except Exception:
+                pass
+
     async def emit(self, kind, **data):
+        self.observe(kind, data)
         if self.ws is not None:
             # Errors, task records, the status label and live state: no key
             # reaches the client. Only those: computer.commands carries the
@@ -693,6 +718,10 @@ class Session:
             return None
         finally:
             self.pending.pop(key, None)
+            # An unanswered card is over: no remote may show it, nor answer it.
+            if (card := getattr(self, "pending_confirm", None)) is not None and card.get("confirm_id") == key:
+                self.pending_confirm = None
+                self.observe("confirm.resolved", {"confirm_id": key, "approved": False, "expired": True})
 
     async def answers_drive(self, text, by) -> bool:
         """The user said or typed yes or no while a Drive ask is open: the
@@ -712,6 +741,9 @@ class Session:
         future = self.pending.get(key)
         if future and not future.done():
             future.set_result(value)
+        if (card := getattr(self, "pending_confirm", None)) is not None and card.get("confirm_id") == key:
+            self.pending_confirm = None
+            self.observe("confirm.resolved", {"confirm_id": key, "approved": value is True})
 
     def validate_mode(self, mode):
         if mode not in MODES or mode not in self.modes:

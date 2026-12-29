@@ -1,0 +1,14 @@
+{
+  "name": "Freefall Uzaktan",
+  "short_name": "Freefall",
+  "description": "Mac'indeki Freefall beynine iPhone'dan komut ver.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b0f14",
+  "theme_color": "#0b0f14",
+  "icons": [
+    { "src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

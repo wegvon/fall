@@ -1881,6 +1881,19 @@ def build_parser() -> argparse.ArgumentParser:
         "not send the token yet, so reach a remote brain through an SSH tunnel to its loopback port",
     )
     serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument(
+        "--remote-port",
+        type=int,
+        default=0,
+        help="also serve the iPhone remote (PWA + HTTP/WebSocket API) on this port; 0 turns it off. "
+        "Token-guarded, loopback by default: reach it with `tailscale serve --bg http://127.0.0.1:8766`",
+    )
+    serve.add_argument(
+        "--remote-host",
+        default="127.0.0.1",
+        help="address for --remote-port. A non-loopback address needs FREEFALL_ALLOW_REMOTE_HTTP=1 and "
+        "FREEFALL_REMOTE_TOKEN (32+ printable ASCII characters)",
+    )
     for key in ("provider", "decider", "stt", "config"):
         serve.add_argument("--" + key)
     serve.add_argument(
@@ -2267,6 +2280,29 @@ def cmd_serve(args):
         print(f"error: port must be 0-65535, got {args.port}", file=sys.stderr)
         return 2
 
+    # The iPhone remote (Track C): its own port, its own token, refused off
+    # loopback unless the user opted in and set one.
+    remote_port = int(getattr(args, "remote_port", 0) or 0)
+    remote_host = getattr(args, "remote_host", "127.0.0.1")
+    remote_note = None
+    remote_token_where = ""
+    if remote_port:
+        from .remote.auth import check_host, resolve_token, token_path
+
+        if not 0 <= remote_port <= 65535:
+            print(f"error: remote port must be 0-65535, got {remote_port}", file=sys.stderr)
+            return 2
+        try:
+            remote_note = check_host(remote_host)
+            resolve_token()  # generated here if unset, so the phone can read it now
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if remote_note:
+            print(f"warning: {remote_note}", file=sys.stderr, flush=True)
+        # Only where the token lives: its value never reaches a log.
+        remote_token_where = "FREEFALL_REMOTE_TOKEN" if os.environ.get("FREEFALL_REMOTE_TOKEN") else token_path()
+
     if remote_warning:
         print(f"warning: {remote_warning}", file=sys.stderr, flush=True)
     if notice := gate_profile_notice(cfg):
@@ -2280,10 +2316,22 @@ def cmd_serve(args):
             f"(provider={cfg.provider} decider={cfg.decider})",
             flush=True,
         )
+        if remote_port:
+            print(
+                f"remote: http://{bind_address(remote_host, remote_port)}/ (token: {remote_token_where})",
+                flush=True,
+            )
 
     try:
         run_until_terminated(
-            lambda: serve(args.host, args.port, cfg, on_listening=listening, allow_remote=allow_remote)
+            lambda: serve(
+                args.host,
+                args.port,
+                cfg,
+                on_listening=listening,
+                allow_remote=allow_remote,
+                **({"remote_port": remote_port, "remote_host": remote_host} if remote_port else {}),
+            )
         )
     except OSError as exc:
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
@@ -2302,6 +2350,10 @@ def cmd_serve(args):
         raise
     except KeyboardInterrupt:
         return 0
+    except ValueError as exc:
+        # The iPhone remote refusing its port or address: say which, no traceback.
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
 
 
 def cmd_speech_model(args):

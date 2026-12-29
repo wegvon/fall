@@ -142,6 +142,11 @@ class Hub:
     def owner_only(self) -> bool:
         return self._owner_token is not None
 
+    def active_session(self):
+        """The newest open app session, or None: what the iPhone remote drives.
+        A reconnecting app can overlap with its old session for a moment."""
+        return max(self.sessions, key=lambda s: s.clock.t0_mono, default=None)
+
     def owner_proof(self, data) -> str | None:
         """The brain's answer when `data` proves the owner token, else None.
         Pops the owner fields so nothing after this sees them."""
@@ -466,7 +471,9 @@ def _all_interfaces(host: str | None) -> bool:
 CLOSE_HANDSHAKE_S = 1.0  # see serve(): fits the shutdown in cli.SHUTDOWN_GRACE_S
 
 
-async def serve(host, port, cfg, on_listening=None, allow_remote=False):
+async def serve(
+    host, port, cfg, on_listening=None, allow_remote=False, remote_port: int = 0, remote_host: str = "127.0.0.1"
+):
     check_serve_host(host, port, allow_remote)
     # Off loopback, every connection proves the token (check_serve_host
     # refused to get here without one).
@@ -496,6 +503,14 @@ async def serve(host, port, cfg, on_listening=None, allow_remote=False):
         else:
             control = await _start_unix_control(hub, path)
         async with control:
+            # The iPhone remote (Track C): a second, token-guarded HTTP/WebSocket
+            # port driving this same Hub, so every command it takes runs through
+            # the session's own gate. Loopback by default, behind tailscale serve.
+            remote = None
+            if remote_port > 0:
+                from ..remote.server import start_remote
+
+                remote = await start_remote(hub, remote_host, remote_port)
             try:
                 # Only now is the port really ours: saying so earlier printed
                 # "listening" before a port already in use failed the bind (#1048).
@@ -503,7 +518,8 @@ async def serve(host, port, cfg, on_listening=None, allow_remote=False):
                     on_listening()
                 await asyncio.Future()
             finally:
-                # While the apps are still connected: held input is let go.
-                await hub.stop_sessions()
+                # While the apps are still connected: held input is let go. The
+                # remote closes meanwhile, never before it: a phone must not delay that.
+                await asyncio.gather(hub.stop_sessions(), *([remote.stop()] if remote else []))
                 # Before the control server closes: it would wait for them.
                 await hub.cancel_control()
