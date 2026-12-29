@@ -54,6 +54,7 @@ def resolve_token() -> str:
     except (FileNotFoundError, NotADirectoryError, UnicodeDecodeError):
         kept = ""
     if valid_token(kept):
+        os.chmod(path, 0o600)  # a file made by hand or restored may be readable by others
         return kept
     token = secrets.token_hex(32)  # 64 hex characters
     _write_private(path, token)

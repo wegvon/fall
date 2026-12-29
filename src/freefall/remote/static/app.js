@@ -7,9 +7,9 @@ const state = { token: "", socket: null, confirmId: null, recorder: null, chunks
 function takeHashToken() {
   const match = window.location.hash.match(/token=([^&]+)/);
   if (!match) return;
-  localStorage.setItem(TOKEN_KEY, decodeURIComponent(match[1]));
   // Never leave the token in the address bar, the history or a shared screenshot.
   window.history.replaceState(null, "", window.location.pathname + window.location.search);
+  localStorage.setItem(TOKEN_KEY, decodeURIComponent(match[1]));
 }
 
 function authHeaders(extra = {}) {
@@ -44,11 +44,36 @@ function say(text, kind = "") {
   $("feed").prepend(line);
 }
 
-function speak(url) {
+// An <audio src> cannot send the token, so the voice is fetched like the preview.
+async function speak(url) {
   if (!$("tts-toggle").checked || !url) return;
   const player = $("player");
-  player.src = url;
-  player.play().catch(() => {});
+  try {
+    const blob = await (await api(url)).blob();
+    URL.revokeObjectURL(player.src);
+    player.src = URL.createObjectURL(blob);
+    await player.play();
+  } catch {
+    // No voice this time: the reply is in the feed.
+  }
+}
+
+// iOS plays a voice that arrives seconds later only on an element a tap has loaded.
+function allowVoice() {
+  $("player").load();
+}
+
+const socketOpen = () => state.socket?.readyState === WebSocket.OPEN;
+
+function showResult(result) {
+  if (!result.ok) say(result.error || "Mac uygulaması bağlı değil", "err");
+  else if (!socketOpen()) {
+    // Otherwise the socket has already put both in the feed.
+    if (result.reply) say(result.reply);
+    if (result.error) say(result.error, "err");
+  }
+  speak(result.tts_url);
+  applyStatus(result);
 }
 
 function showGate(confirm) {
@@ -70,9 +95,6 @@ function applyStatus(status) {
   }
   if (status.pending_confirm) showGate(status.pending_confirm);
   else hideGate();
-  if (status.reply && status.reply !== state.lastReply) {
-    state.lastReply = status.reply;
-  }
 }
 
 function connect() {
@@ -80,7 +102,6 @@ function connect() {
   const socket = new WebSocket(`${scheme}://${location.host}/v1/remote/ws`);
   state.socket = socket;
   socket.addEventListener("open", () => {
-    state.retry = 0;
     // Safari cannot send an Authorization header on a socket: prove the token first.
     socket.send(JSON.stringify({ type: "auth", token: state.token }));
     socket.send(JSON.stringify({ type: "ping" }));
@@ -92,10 +113,11 @@ function connect() {
     } catch {
       return;
     }
+    state.retry = 0; // only an accepted token gets a message
     if (message.type === "status") applyStatus(message);
     else if (message.type === "reply") {
       say(message.text);
-      pill("done", PILL.done);
+      pill(message.state, PILL[message.state] || message.state);
     } else if (message.type === "confirm_required") showGate(message);
     else if (message.type === "confirm_resolved") hideGate();
     else if (message.type === "error") {
@@ -105,6 +127,7 @@ function connect() {
   });
   socket.addEventListener("close", (event) => {
     pill("offline", event.code === 4401 ? "Jeton reddedildi" : "Bağlantı yok");
+    if (event.code === 4401) return; // asking again with the same token changes nothing
     const wait = Math.min(15000, 1000 * 2 ** state.retry++);
     setTimeout(connect, wait);
   });
@@ -113,18 +136,14 @@ function connect() {
 async function send(text) {
   if (!text.trim()) return;
   say(text, "me");
+  allowVoice();
   try {
     const response = await api("/v1/remote/command", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, tts: true }),
+      body: JSON.stringify({ text, tts: $("tts-toggle").checked }),
     });
-    const result = await response.json();
-    if (result.reply) {
-      say(result.reply);
-      speak(result.tts_url);
-    }
-    applyStatus(result);
+    showResult(await response.json());
   } catch (error) {
     say(error.message, "err");
   }
@@ -132,17 +151,12 @@ async function send(text) {
 
 async function sendRecording(blob) {
   const form = new FormData();
-  form.append("audio", blob, "kayit.m4a");
-  form.append("tts", "1");
+  form.append("audio", blob, blob.type.includes("mp4") ? "kayit.m4a" : "kayit.webm");
+  if ($("tts-toggle").checked) form.append("tts", "1");
   say("🎙 kayıt gönderildi", "me");
   try {
     const response = await api("/v1/remote/command", { method: "POST", body: form });
-    const result = await response.json();
-    if (result.reply) {
-      say(result.reply);
-      speak(result.tts_url);
-    }
-    applyStatus(result);
+    showResult(await response.json());
   } catch (error) {
     say(error.message, "err");
   }
@@ -150,6 +164,7 @@ async function sendRecording(blob) {
 
 async function toggleRecording() {
   const button = $("record");
+  allowVoice();
   if (state.recorder) {
     state.recorder.stop();
     return;
@@ -158,7 +173,14 @@ async function toggleRecording() {
     say("Bu tarayıcı kayıt desteklemiyor", "err");
     return;
   }
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  if (state.asking) return; // a second tap while iOS asks would leave a microphone open
+  state.asking = true;
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } finally {
+    state.asking = false;
+  }
   const mime = MediaRecorder.isTypeSupported("audio/mp4") ? "audio/mp4" : "";
   const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
   state.recorder = recorder;
@@ -186,6 +208,7 @@ async function togglePreview() {
   try {
     const response = await api("/v1/remote/preview.jpg?t=" + Date.now());
     const blob = await response.blob();
+    URL.revokeObjectURL(image.src);
     image.src = URL.createObjectURL(blob);
     image.classList.remove("hidden");
   } catch (error) {
@@ -194,25 +217,35 @@ async function togglePreview() {
 }
 
 async function replyConfirm(approved) {
-  if (!state.confirmId) return;
+  const id = state.confirmId;
+  if (!id) return;
   try {
-    await api("/v1/remote/confirm", {
+    const response = await api("/v1/remote/confirm", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ confirm_id: state.confirmId, approved }),
+      body: JSON.stringify({ confirm_id: id, approved }),
     });
-    say(approved ? "Onaylandı" : "Reddedildi", "me");
+    const result = await response.json();
+    if (result.ok) say(approved ? "Onaylandı" : "Reddedildi", "me");
+    else say("Bu onay artık açık değil", "err");
   } catch (error) {
     say(error.message, "err");
+    return; // not delivered: the card stays
   }
-  hideGate();
+  if (state.confirmId === id) hideGate(); // the next card may already be open
+}
+
+async function stop() {
+  try {
+    const result = await (await api("/v1/remote/stop", { method: "POST" })).json();
+    say(result.ok ? "Durduruldu" : "Durdurulamadı: Mac'e bak", result.ok ? "me" : "err");
+  } catch (error) {
+    say("Durdurulamadı: " + error.message, "err");
+  }
 }
 
 function bind() {
-  $("stop").addEventListener("click", () => {
-    if (!confirm("Görev durdurulsun mu?")) return;
-    api("/v1/remote/stop", { method: "POST" }).catch((error) => say(error.message, "err"));
-  });
+  $("stop").addEventListener("click", stop); // at once: an emergency stop asks nothing
   $("record").addEventListener("click", () => toggleRecording().catch((error) => say(error.message, "err")));
   $("preview-toggle").addEventListener("click", togglePreview);
   $("gate-approve").addEventListener("click", () => replyConfirm(true));
@@ -229,6 +262,8 @@ function bind() {
 }
 
 function start() {
+  // The page is already open and the user pastes a new #token= address: no reload by itself.
+  window.addEventListener("hashchange", () => window.location.reload());
   takeHashToken();
   state.token = localStorage.getItem(TOKEN_KEY) || "";
   bind();

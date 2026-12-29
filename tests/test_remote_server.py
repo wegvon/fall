@@ -10,7 +10,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import socket
 import stat
+import tomllib
 from pathlib import Path
 
 import httpx
@@ -19,12 +21,13 @@ from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from brain_host import as_brain_host
+from ws_test_server import socket_dir, ws_connection
 
 from freefall.commands import parse_line
 from freefall.config import Config
 from freefall.remote import auth
 from freefall.remote.bridge import RemoteBridge
-from freefall.remote.server import create_remote_app, start_remote
+from freefall.remote.server import MAX_JSON, MAX_UPLOAD, TtsCache, create_remote_app, start_remote
 from freefall.safety.gate import Verdict
 from freefall.server import Hub
 from freefall.server.dispatch import WireGate
@@ -44,7 +47,9 @@ class FakeSession:
 
     def __init__(self):
         self.mode = "dry-run"
-        self.current = 1
+        self.current = None  # no task runs
+        self.user_tasks: set[int] = set()
+        self.drive_open = self.frames_held = self.request_pointer = None
         self.status = "Listening"
         self.pending_confirm = None
         self.observers: list = []
@@ -85,6 +90,9 @@ class FakeSession:
     async def stop(self, **_kw):
         self.stops += 1
 
+    async def live_stop(self):
+        self.live_stops = getattr(self, "live_stops", 0) + 1
+
 
 class FakeRing:
     newest = lambda self: None  # noqa: E731 - one attribute, like FrameRing's
@@ -104,6 +112,13 @@ class FakeHub:
 
     def active_session(self):
         return next(iter(self.sessions), None)
+
+
+@pytest.fixture(autouse=True)
+def no_network_speech(monkeypatch):
+    """asr=None and tts=None mean none here, also once Track A's engines are in this build."""
+    monkeypatch.setattr("freefall.remote.server._default_asr", lambda cfg: None)
+    monkeypatch.setattr("freefall.remote.server._default_tts", lambda cfg: None)
 
 
 def app_for(session=None, **kwargs):
@@ -159,7 +174,19 @@ def test_origins_are_loopback_and_the_tailnet_only():
         "https://mac.tail1234.ts.net",
     ):
         assert auth.origin_ok(ok), ok
-    for bad in ("https://evil.example", "http://mac.tail1234.ts.net", "file:///etc/passwd", "null"):
+    for bad in (
+        "https://evil.example",
+        "http://mac.tail1234.ts.net",
+        "file:///etc/passwd",
+        "null",
+        "https://evil.ts.net.attacker.com",
+        "https://evilts.net",
+        "http://127.0.0.1.evil.com",
+        "http://localhost.evil.com",
+        "http://127.0.0.1@evil.com",
+        "https://evil.com#.ts.net",
+        "http://[::1",
+    ):
         assert not auth.origin_ok(bad), bad
 
 
@@ -193,7 +220,9 @@ def test_health_is_open_and_the_pwa_is_served():
         assert client.get("/static/app.js").status_code == 200
         assert client.get("/static/manifest.json").json()["display"] == "standalone"
         # Nothing outside the static folder is ever served.
-        assert client.get("/static/../../auth.py").status_code == 404
+        # Encoded, so the client does not resolve the dots before it asks.
+        for path in ("%2e%2e%2fauth.py", "..%2f..%2fcli.py", "%2fetc%2fpasswd", "%00"):
+            assert client.get("/static/" + path).status_code == 404, path
 
 
 def test_a_foreign_origin_cannot_command_the_mac():
@@ -453,3 +482,310 @@ def test_the_pwa_never_puts_the_token_in_a_url():
     assert json.loads((here / "manifest.json").read_text(encoding="utf-8"))["scope"] == "/"
     assert (here / "icon.svg").read_text(encoding="utf-8").startswith("<svg")
     assert os.path.exists(here / "styles.css")
+
+
+def test_a_port_in_use_is_an_error_not_the_end_of_the_brain():
+    async def run():
+        hub = Hub(Config(provider="fake", decider="fake", stt="fake:search"))
+        with socket.create_server(("127.0.0.1", 0)) as taken:
+            # uvicorn alone answers this with SystemExit through the brain's loop.
+            with pytest.raises(ValueError, match="could not listen"):
+                await start_remote(hub, "127.0.0.1", taken.getsockname()[1], token=TOKEN)
+
+    asyncio.run(run())
+
+
+def test_the_pwa_ships_in_the_package():
+    root = Path(__file__).resolve().parents[1]
+    data = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["tool"]["setuptools"]["package-data"]
+    assert "remote/static/*" in data["freefall"]
+
+
+# -- what an untrusted or broken client can send
+
+
+def test_an_oversized_body_is_cut_off_while_it_arrives():
+    app, bridge = app_for(asr=FakeAsr())
+    read = 0
+
+    def endless(boundary):
+        nonlocal read
+        yield (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="audio"; filename="a.m4a"\r\n'
+            "Content-Type: audio/mp4\r\n\r\n"
+        ).encode()
+        for _ in range(200):
+            read += 1 << 20
+            yield b"x" * (1 << 20)
+
+    async def run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+
+            async def body():
+                for chunk in endless("b"):
+                    yield chunk
+
+            headers = {**AUTH, "Content-Type": "multipart/form-data; boundary=b"}
+            big = await client.post("/v1/remote/command", content=body(), headers=headers)
+            assert big.status_code == 413
+            assert read <= MAX_UPLOAD + (2 << 20)  # not the 200 MB on offer
+            for path in ("command", "confirm"):
+                text = b'{"text": "' + b"a" * MAX_JSON + b'"}'
+                assert (await client.post("/v1/remote/" + path, content=text, headers=AUTH)).status_code == 413
+
+    asyncio.run(run())
+    assert bridge.hub.active_session().spoken == []
+
+
+@pytest.mark.parametrize("approved", ["true", "false", 1, 0, None, [], {}])
+def test_only_a_boolean_answers_a_card(approved):
+    app, bridge = app_for()
+    session = bridge.hub.active_session()
+    session.emit("confirm.request", {"confirm_id": "c-1", "summary": "sil"})
+    with TestClient(app) as client:
+        body = {"confirm_id": "c-1", "approved": approved}
+        assert client.post("/v1/remote/confirm", json=body, headers=AUTH).status_code == 400
+        with client.websocket_connect("/v1/remote/ws", headers=AUTH) as ws:
+            assert ws.receive_json()["type"] == "status"
+            ws.send_json({"type": "confirm.reply", **body})
+            assert ws.receive_json()["type"] == "error"
+    assert session.resolved == [] and session.pending_confirm is not None
+
+
+def test_mutating_routes_refuse_a_foreign_origin():
+    app, bridge = app_for()
+    with TestClient(app) as client:
+        for path in ("command", "confirm", "stop"):
+            for origin in ("https://evil.ts.net.attacker.com", "http://127.0.0.1.evil.com"):
+                answer = client.post("/v1/remote/" + path, json={}, headers={**AUTH, "Origin": origin})
+                assert answer.status_code == 403, (path, origin)
+    assert bridge.hub.active_session().stops == 0
+
+
+@pytest.mark.parametrize("junk", [b"\x00", "[" * 60_000, "[]", '{"type": "auth", "token": "\\ud800"}'])
+def test_junk_before_the_token_is_a_4401_and_after_it_an_error(junk):
+    app, bridge = app_for()
+
+    def send(ws):
+        ws.send_bytes(junk) if isinstance(junk, bytes) else ws.send_text(junk)
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/v1/remote/ws") as ws:
+            send(ws)
+            assert ws.receive() == {"type": "websocket.close", "code": 4401, "reason": ""}
+        with client.websocket_connect("/v1/remote/ws", headers=AUTH) as ws:
+            assert ws.receive_json()["type"] == "status"
+            send(ws)
+            assert ws.receive_json()["type"] == "error"
+            ws.send_json({"type": "command", "text": "  "})
+            assert ws.receive_json()["type"] == "error"
+            ws.send_json({"type": "ping"})
+            assert ws.receive_json()["type"] == "pong"  # still open
+    assert not bridge._queues  # and every phone that left is forgotten
+
+
+def test_the_voice_cache_is_bounded_in_bytes(monkeypatch):
+    monkeypatch.setattr("freefall.remote.server.TTS_BYTES", 10)
+    cache = TtsCache()
+    first, second = cache.put(b"x" * 6), cache.put(b"y" * 6)
+    assert cache.get(first) is None and cache.get(second) == b"y" * 6
+
+
+def test_a_speech_service_that_is_down_is_a_502_and_an_empty_voice_is_no_url():
+    class Down:
+        async def transcribe_audio_bytes(self, raw, *, filename, content_type):
+            raise RuntimeError("no ASR answered: Authorization: Bearer abcdef123456")
+
+    class Off:
+        async def synthesize(self, text):
+            return b""
+
+    app, _ = app_for(asr=Down(), tts=Off())
+    with TestClient(app) as client:
+        answer = client.post("/v1/remote/command", files={"audio": ("k", b"x", "audio/mp4")}, headers=AUTH)
+        assert answer.status_code == 502 and "abcdef123456" not in answer.text
+        spoken = client.post("/v1/remote/command", json={"text": "selam", "tts": True}, headers=AUTH).json()
+        assert spoken["reply"] and "tts_url" not in spoken
+
+
+# -- the bridge follows the session
+
+
+def test_nothing_reaches_the_phone_unredacted(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "zq7-secret-value-1234")
+    app, bridge = app_for()
+    session = bridge.hub.active_session()
+    with TestClient(app) as client:
+        with client.websocket_connect("/v1/remote/ws", headers=AUTH) as ws:
+            seen = [ws.receive_text()]
+            session.emit("error", {"message": "401 for zq7-secret-value-1234"})
+            session.emit("say", {"text": "key zq7-secret-value-1234"})
+            session.emit("confirm.request", {"confirm_id": "c-1", "summary": "type zq7-secret-value-1234"})
+            seen += [ws.receive_text() for _ in range(3)]
+        seen.append(client.get("/v1/remote/status", headers=AUTH).text)
+    assert "zq7" not in "".join(seen) and "[redacted]" in seen[-1]
+    assert session.pending_confirm["summary"] == "type zq7-secret-value-1234"  # the session's own is untouched
+
+
+def test_a_spoken_yes_from_the_phone_never_grants_drive():
+    app, bridge = app_for(asr=type("Yes", (FakeAsr,), {"transcribe_audio_bytes": _yes})())
+    session = bridge.hub.active_session()
+    session.drive_open = "d_0001"
+    with TestClient(app) as client:
+        for answer in (
+            client.post("/v1/remote/command", json={"text": "Yes.", "spoken": True}, headers=AUTH),
+            client.post("/v1/remote/command", files={"audio": ("k", b"x", "audio/mp4")}, headers=AUTH),
+        ):
+            assert answer.json()["ok"] is False and "Drive" in answer.json()["error"]
+    assert session.spoken == []
+
+
+async def _yes(self, raw, *, filename, content_type):
+    return "yes"
+
+
+def test_a_phone_follows_the_app_when_it_reconnects():
+    app, bridge = app_for()
+    old = bridge.hub.active_session()
+    with TestClient(app) as client:
+        with client.websocket_connect("/v1/remote/ws", headers=AUTH) as ws:
+            assert ws.receive_json()["online"] is True
+            old.emit("say", {"text": "eski"})
+            assert ws.receive_json()["type"] == "reply"
+            new = fake_session()
+            bridge.hub.sessions = {new}
+            status = ws.receive_json()  # with nothing sent from the phone
+            assert status["type"] == "status" and status["reply"] == ""
+            assert old.observers == [] and len(new.observers) == 1
+            new.emit("confirm.request", {"confirm_id": "c-2", "summary": "sil"})
+            assert ws.receive_json()["confirm_id"] == "c-2"
+
+
+def test_a_phone_that_stops_reading_keeps_the_newest_events():
+    _, bridge = app_for()
+    session = bridge.session()
+    queue = bridge.subscribe()
+    for i in range(100):
+        session.emit("say", {"text": str(i)})
+    session.emit("confirm.request", {"confirm_id": "c-1", "summary": "sil"})
+    events = [queue.get_nowait() for _ in range(queue.qsize())]
+    assert len(events) == 64 and events[-1]["confirm_id"] == "c-1"
+
+
+def test_the_newest_session_is_driven_and_a_stop_reaches_all():
+    async def run():
+        cfg = Config(provider="fake", decider="fake", stt="fake:search")
+        hub = Hub(cfg)
+        sessions = [Session(cfg) for _ in range(5)]
+        for i, session in enumerate(sessions):
+            session.clock.t0_mono = float(i)
+        hub.sessions.update(sessions)
+        assert hub.active_session() is sessions[-1]
+        jobs = []
+        for session in sessions:
+            session.job = asyncio.create_task(asyncio.sleep(60))
+            jobs.append(session.job)
+        assert (await RemoteBridge(hub).emergency_stop())["ok"] is True
+        assert all(job.cancelled() for job in jobs)
+        for session in sessions:
+            await session.close()
+
+    asyncio.run(run())
+
+
+def test_a_stop_that_cannot_tell_the_app_still_ends_live():
+    app, bridge = app_for()
+    session = bridge.hub.active_session()
+
+    async def stop(**_kw):
+        raise ConnectionError("the app is gone")
+
+    session.stop = stop
+    with TestClient(app) as client:
+        assert client.post("/v1/remote/stop", headers=AUTH).json()["ok"] is False  # never a false "stopped"
+    assert session.live_stops == 1
+
+
+def test_waiting_commands_each_get_their_own_task(monkeypatch):
+    """Two phones at once, through a real Session and a real port: the second
+    command is queued, and neither answer is the other's or an older one."""
+    monkeypatch.setenv("FREEFALL_FAKE_CHUNK_MS", "2")
+
+    async def run():
+        hub = Hub(Config(provider="fake:demo", decider="local"))
+        with socket_dir() as tmp:
+            async with ws_connection(hub.websocket, tmp + "/ws") as ws:
+                create = {"mode": "dry-run", "modes": ["dry-run"]}
+                await ws.send(json.dumps({"type": "session.create", "data": create}))
+                await ws.send(_frame())
+                async with asyncio.timeout(5):
+                    while (session := hub.active_session()) is None:
+                        await asyncio.sleep(0.01)
+                app = asyncio.create_task(_ack(ws))
+                remote = await start_remote(hub, "127.0.0.1", 0, token=TOKEN)
+                port = remote.server.servers[0].sockets[0].getsockname()[1]
+                url = f"http://127.0.0.1:{port}/v1/remote/command"
+                remote.bridge._reply = "an older reply"
+                async with httpx.AsyncClient(headers=AUTH, timeout=10) as client:
+
+                    async def ask(text):
+                        answer = (await client.post(url, json={"text": text, "wait": True})).json()
+                        return answer, [t.title for t in session.tasks.list() if t.status == "done"]
+
+                    (one, done_one), (two, done_two) = await asyncio.gather(ask("show one"), ask("show two"))
+                    assert one["ok"] and two["ok"]
+                    assert one["reply"].startswith("This is a dry run") and one["reply"] == two["reply"]
+                    assert sorted((len(done_one), len(done_two))) == [1, 2]
+                    now = (await client.post(url, json={"text": "show three"})).json()
+                    assert now["ok"] and now["reply"] == ""  # not the last command's
+                assert not remote.bridge._waiters
+                await remote.stop()
+                app.cancel()
+
+    asyncio.run(run())
+
+
+async def _ack(ws):
+    """The Mac app's half: every command it is sent worked."""
+    async for raw in ws:
+        event = json.loads(raw)
+        if event["type"] == "computer.commands":
+            results = [{"cmd_id": c["cmd_id"], "at": 1, "ok": True} for c in event["data"]["cmds"]]
+            await ws.send(json.dumps({"type": "computer.command.results", "data": {"results": results}}))
+
+
+def _frame():
+    from io import BytesIO
+
+    from PIL import Image
+
+    from freefall.server.session import HEADER
+
+    buffer = BytesIO()
+    Image.new("RGB", (1280, 800), "white").save(buffer, "JPEG")
+    return HEADER.pack(1, 0.5, 1) + buffer.getvalue()
+
+
+def test_a_waiting_phone_does_not_hold_the_brains_exit():
+    async def run():
+        session = fake_session()
+
+        async def start(text, **_kw):
+            session.user_tasks.add(1)  # a task that never ends
+
+        session.start = start
+        remote = await start_remote(FakeHub(session), "127.0.0.1", 0, token=TOKEN)
+        port = remote.server.servers[0].sockets[0].getsockname()[1]
+        async with httpx.AsyncClient(headers=AUTH, timeout=20) as client:
+            body = {"text": "bekle", "wait": True}
+            waiting = asyncio.create_task(client.post(f"http://127.0.0.1:{port}/v1/remote/command", json=body))
+            async with asyncio.timeout(5):
+                while not remote.bridge._waiters:
+                    await asyncio.sleep(0.01)
+            async with asyncio.timeout(3):
+                await remote.stop()
+            assert remote.task.done() and not remote.bridge._waiters
+            await asyncio.gather(waiting, return_exceptions=True)
+
+    asyncio.run(run())

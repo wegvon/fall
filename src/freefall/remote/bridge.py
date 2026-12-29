@@ -14,7 +14,7 @@ from contextlib import suppress
 
 from PIL import Image
 
-from ..redact import redact_value
+from ..redact import redact, redact_value
 
 # The label a session keeps (Session.label) as the state the phone shows.
 _LABELS = {
@@ -24,6 +24,16 @@ _LABELS = {
     "Working": "acting",
     "Waiting for you": "confirm_required",
 }
+_EVENTS = {"confirm.request", "confirm.resolved", "say", "computer.label.updated", "task.updated", "error"}
+
+
+class _Waiter:
+    """One `wait` command: the task it started, and what that task said."""
+
+    def __init__(self):
+        self.ended = asyncio.Event()
+        self.reply = ""
+        self.error = ""
 
 
 class RemoteBridge:
@@ -33,7 +43,8 @@ class RemoteBridge:
         self._state = "offline"
         self._reply = ""
         self._error = ""
-        self._settled: asyncio.Event | None = None
+        self._waiters: dict[int, _Waiter] = {}  # by task id
+        self._submitting = asyncio.Lock()
         self._queues: set[asyncio.Queue] = set()
 
     # -- the session this remote drives
@@ -45,6 +56,10 @@ class RemoteBridge:
             if self._session is not None:
                 self._session.remove_observer(self._observe)
             self._session = s
+            # Nothing the old session said belongs to the new one.
+            self._reply = self._error = ""
+            for waiter in self._waiters.values():
+                waiter.ended.set()
             if s is not None:
                 s.add_observer(self._observe)
                 self._state = _LABELS.get(s.status, "listening") if s.status else "listening"
@@ -55,9 +70,15 @@ class RemoteBridge:
     # -- session events (called in the brain's loop, never awaited)
 
     def _observe(self, kind, data) -> None:
+        if kind not in _EVENTS:
+            return
+        data = redact_value(data)  # the session hands observers its raw events
+        current = self._session.current
+        waiter = self._waiters.get(current)
         if kind == "confirm.request":
             self._state = "confirm_required"
-            self._settle()
+            if waiter:
+                waiter.ended.set()  # the caller has to answer the card first
             self._publish({"type": "confirm_required", **{k: data[k] for k in ("confirm_id", "summary") if k in data}})
         elif kind == "confirm.resolved":
             self._publish(
@@ -70,8 +91,10 @@ class RemoteBridge:
             self.publish_status()
         elif kind == "say":
             self._reply = str(data.get("text", ""))
-            self._state = "done"
-            self._settle()
+            if waiter:
+                waiter.reply = self._reply
+            if current is None:  # else said mid-task: the Mac is still acting
+                self._state = "done"
             self._publish({"type": "reply", "text": self._reply, "state": self._state})
         elif kind == "computer.label.updated":
             state = _LABELS.get(data.get("label"))
@@ -80,18 +103,17 @@ class RemoteBridge:
                 self.publish_status()
         elif kind == "task.updated":
             if data.get("state") in ("done", "stopped"):
-                self._state = "done"
-                self._settle()
-                self.publish_status()
+                if ended := self._waiters.get(data.get("task_id")):
+                    ended.ended.set()
+                if current is None:  # else an earlier task's record, re-sent
+                    self._state = "done"
+                    self.publish_status()
         elif kind == "error":
             self._error = str(data.get("message", ""))
+            if waiter:
+                waiter.error = self._error
             self._state = "error"
-            self._settle()
             self._publish({"type": "error", "message": self._error, "state": self._state})
-
-    def _settle(self) -> None:
-        if self._settled is not None:
-            self._settled.set()
 
     # -- what the phone asks for
 
@@ -112,7 +134,7 @@ class RemoteBridge:
             "state": self._state,
             "mode": s.mode,
             "task": self._task(s),
-            "pending_confirm": s.pending_confirm,
+            "pending_confirm": redact_value(s.pending_confirm),
             "reply": self._reply,
             "error": self._error,
         }
@@ -120,7 +142,7 @@ class RemoteBridge:
     @staticmethod
     def _task(s) -> str:
         task = s.tasks.get(s.current) if getattr(s, "current", None) is not None else None
-        return task.title if task is not None else ""
+        return redact_value(task.title) if task is not None else ""
 
     async def submit_command(self, text: str, *, spoken: bool = False, wait: bool = False, timeout_s: float = 45.0):
         s = self.session()
@@ -129,23 +151,31 @@ class RemoteBridge:
         text = (text or "").strip()
         if not text:
             raise ValueError("empty command")
-        self._settled = asyncio.Event()
-        self._error = ""
+        async with self._submitting:  # so the task that appears below is this command's
+            if spoken and s.drive_open is not None and _says_yes(text):
+                # heard() would grant Drive on it, and the phone never showed that card.
+                return {**self.get_status(), "ok": False, "error": "answer the Drive question on the Mac"}
+            self._reply = self._error = ""  # an earlier answer is not this command's
+            s.request_pointer = None  # nor is the pointer of the Mac's last request
+            before = set(s.user_tasks)
+            try:
+                # The app's own paths: a spoken line is heard, a typed one is planned.
+                if spoken:
+                    await s.heard(text)
+                else:
+                    await s.start(text, user=True, typed=True)
+            except Exception as exc:
+                return {**self.get_status(), "ok": False, "error": redact(str(exc)) or exc.__class__.__name__}
+            task_id = max(s.user_tasks - before, default=None)
+            if not wait or task_id is None:  # None: a stop word, or nothing was heard
+                return {**self.get_status(), "ok": True}
+            waiter = self._waiters[task_id] = _Waiter()
         try:
-            # The app's own paths: a spoken line is heard, a typed one is planned.
-            if spoken:
-                await s.heard(text)
-            else:
-                await s.start(text, user=True, typed=True)
-        except Exception as exc:
-            self._error = str(redact_value(str(exc)) or exc.__class__.__name__)
-            self._state = "error"
-            self._settle()
-            return {**self.get_status(), "ok": False}
-        if wait:
             with suppress(TimeoutError):
-                await asyncio.wait_for(self._settled.wait(), timeout_s)
-        return {**self.get_status(), "ok": True}
+                await asyncio.wait_for(waiter.ended.wait(), timeout_s)
+        finally:
+            del self._waiters[task_id]
+        return {**self.get_status(), "ok": True, "reply": waiter.reply, "error": waiter.error}
 
     async def reply_confirm(self, confirm_id: str, approved: bool) -> dict:
         s = self.session()
@@ -162,12 +192,14 @@ class RemoteBridge:
         s = self.session()
         if s is None:
             return {**self.get_status(), "ok": False}
-        await s.stop(reason="Remote emergency stop")
-        return {**self.get_status(), "ok": True}
+        # Every app connected to this brain, and Live with it, as Esc twice does.
+        ended = await asyncio.gather(*(_stop(each) for each in list(self.hub.sessions)), return_exceptions=True)
+        return {**self.get_status(), "ok": not any(isinstance(e, Exception) for e in ended)}
 
     def get_preview_jpeg(self, max_edge: int = 720, quality: int = 55) -> bytes | None:
         s = self.session()
-        frame = s.ring.newest() if s is not None else None
+        # Frames held (a password field it cannot hide): the newest is stale, as for MCP observe.
+        frame = s.ring.newest() if s is not None and s.frames_held is None else None
         if frame is None or not frame.jpeg:
             return None
         try:
@@ -194,7 +226,23 @@ class RemoteBridge:
             try:
                 queue.put_nowait(message)
             except asyncio.QueueFull:
-                pass  # a phone that stopped reading misses events, never blocks the brain
+                # A phone that stopped reading loses its oldest events, never
+                # the open card or the last status, and never blocks the brain.
+                queue.get_nowait()
+                queue.put_nowait(message)
 
     def publish_status(self) -> None:
         self._publish({"type": "status", **self.get_status()})
+
+
+def _says_yes(text: str) -> bool:
+    from ..server.dispatch import drive_answer  # late, as session.py loads it
+
+    return drive_answer(text) is True
+
+
+async def _stop(session) -> None:
+    try:
+        await session.stop(reason="Remote emergency stop")
+    finally:
+        await session.live_stop()  # also when the app is gone and stop could not tell it

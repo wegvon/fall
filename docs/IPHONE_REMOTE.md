@@ -109,7 +109,11 @@ Kurallar:
   loopback (`127.0.0.1`, `localhost`, `::1`) ve `https://*.ts.net` kabul; diğerleri
   `403` (WS'te `4403`).
 - Onay yalnızca açık kartın `confirm_id`'siyle ve yalnızca HTTP/WS uç noktasından
-  verilir. Sesli "evet" bir onay değildir.
+  verilir. Sesli "evet" bir onay değildir; açık bir Drive sorusu da telefondan
+  sesle onaylanamaz, Mac'te yanıtlanır.
+- `tts` istemek yanıtı bekler (en çok 45 sn). WebSocket komutları hiç beklemez:
+  yanıt akıştan gelir, arkasından gönderilen `stop` hemen işlenir.
+- 15 MB'ı aşan kayıt ve 64 KB'ı aşan JSON okunurken kesilir: `413`.
 
 ## Sorun giderme
 

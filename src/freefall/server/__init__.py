@@ -143,8 +143,9 @@ class Hub:
         return self._owner_token is not None
 
     def active_session(self):
-        """One open app session, or None: what the iPhone remote drives."""
-        return next(iter(self.sessions), None)
+        """The newest open app session, or None: what the iPhone remote drives.
+        A reconnecting app can overlap with its old session for a moment."""
+        return max(self.sessions, key=lambda s: s.clock.t0_mono, default=None)
 
     def owner_proof(self, data) -> str | None:
         """The brain's answer when `data` proves the owner token, else None.
@@ -517,9 +518,8 @@ async def serve(
                     on_listening()
                 await asyncio.Future()
             finally:
-                if remote is not None:
-                    await remote.stop()
-                # While the apps are still connected: held input is let go.
-                await hub.stop_sessions()
+                # While the apps are still connected: held input is let go. The
+                # remote closes meanwhile, never before it: a phone must not delay that.
+                await asyncio.gather(hub.stop_sessions(), *([remote.stop()] if remote else []))
                 # Before the control server closes: it would wait for them.
                 await hub.cancel_control()
