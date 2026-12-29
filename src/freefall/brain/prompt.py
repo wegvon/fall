@@ -103,6 +103,13 @@ LANGUAGE_PROMPT = """
 Language: the user speaks {name}. Read the task and what they say in {name}. Command words stay in English exactly as listed above; text you type follows the task as the user said it, and say, done and label text is in {name}.
 """
 
+# Turkish speakers name apps, buttons and web things in English inside a
+# Turkish sentence ("Chrome'da GitHub'ı aç, son PR'a bak"). Fixed text at the
+# end of the prompt, so it costs nothing in the KV cache of a shared prefix.
+TURKISH_MIX_PROMPT = """
+Language mix: the user mixes Turkish with English tech and UI terms in one sentence, as in "Chrome'da GitHub'ı aç, son PR'a bak": read the whole mix as one request. Command words stay in English exactly as listed above; write say, done and answer in short, natural Turkish that a speech voice can read back.
+"""
+
 
 # Small models asked to draw a picture often answer "I can't draw". They can:
 # mouse drags draw in any canvas, paint app, whiteboard or diagram. A
@@ -291,7 +298,9 @@ def _language_hint(language: str) -> str:
         return ""
     from ..audio.stt import language_name
 
-    return LANGUAGE_PROMPT.format(name=language_name(language))
+    name = language_name(language)
+    hint = LANGUAGE_PROMPT.format(name=name)
+    return hint + TURKISH_MIX_PROMPT if name == "Turkish" else hint
 
 
 def _guide_prompt(platform: str, draw: bool = True) -> str:

@@ -446,7 +446,11 @@ def match(
         t, dx, dy = last_scroll
         if 0 <= now - t <= REPEAT_WINDOW_S and (dx or dy):
             return Intent("repeat", dx=dx, dy=dy, scale=0.5 if m.group(2) else 1.0)
-    return None
+    # Turkish phrases, on the same Intent path (tr_commands.py). Imported here
+    # so that module can import Intent from this one.
+    from .tr_commands import match_tr
+
+    return match_tr(text, last_scroll=last_scroll, now=now, platform=platform, app=app, home=home)
 
 
 # "press Save", "click Send": exactly one control in the window must match.

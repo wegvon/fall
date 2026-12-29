@@ -179,6 +179,20 @@ _STOP_WORDS = {
     "الغاء",
     "ألغ",
     "الغ",
+    # Turkish (İ and I lower differently: _norm's NFD and combining-mark strip
+    # turns "İptal" into "iptal" and "IPTAL" into "iptal" too)
+    "dur",
+    "durdur",
+    "dur artık",
+    "iptal",
+    "iptal et",
+    "vazgeç",
+    "vazgec",
+    "bırak",
+    "birak",
+    "kes",
+    "yeter",
+    "bekle",
     # Hindi, Chinese, Japanese, Korean, Russian
     "रुको",
     "बंद करो",
@@ -201,7 +215,7 @@ _STOP_WORDS = {
     "отмена",
 }
 _STOP_WORDS = {_norm(w) for w in _STOP_WORDS}
-_POLITE = r"hey|ok|okay|please|freefall|s'il te plait|por favor|bitte|من فضلك"
+_POLITE = r"hey|ok|okay|please|freefall|fall|lutfen|lütfen|s'il te plait|por favor|bitte|من فضلك"
 _LEAD = re.compile(rf"^(?:(?:{_POLITE})\s+)+")
 _TRAIL = re.compile(rf"(?:\s+(?:{_POLITE}))+$")
 
