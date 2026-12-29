@@ -42,6 +42,12 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     "dashscope": ["DASHSCOPE_API_KEY"],
     # Bearer key of a dexter-server started with DEXTER_SERVER_KEY (optional).
     "dexter": ["FREEFALL_DEXTER_KEY"],
+    # Optional Bearer key of the Whisper ASR gateway (audio/local_asr.py; its
+    # LAN box and asr.turel.se take none) and of Pokka TTS, which is skipped
+    # without one (audio/local_tts.py). Reading them here is what makes
+    # redact() scrub their values from errors.
+    "local-asr": ["FREEFALL_LOCAL_ASR_API_KEY"],
+    "pokka-tts": ["FREEFALL_POKKA_API_KEY", "POKKA_API_KEY"],
 }
 
 DEFAULT_BASE_URLS: dict[str, str] = {
@@ -58,6 +64,10 @@ DEFAULT_BASE_URLS: dict[str, str] = {
     # Local Whisper server for speech-to-text (README: Voice that stays on your Mac). Loopback only:
     # audio/stt.py refuses any other host.
     "whisper-local": "http://127.0.0.1:8178/v1",
+    # The Whisper ASR gateway on the network (audio/local_asr.py), which reads
+    # this before FREEFALL_LOCAL_ASR_URL. Not a provider: no key, no screenshot,
+    # and the gateway is a LAN address, so check_base_url never sees it.
+    "local-asr": "http://192.168.1.231:8092",
 }
 
 # The safety gate's profiles (Config.gate_profile; safety/gate.py).

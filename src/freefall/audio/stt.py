@@ -478,6 +478,12 @@ def make_stt(spec: str, config: Config) -> STT:
         return OffSTT()
     if vendor == LOCAL_VENDOR:
         return LocalWhisper(model, config.base_url_unchecked(LOCAL_VENDOR), language)
+    if vendor in {"local-asr", "turel-whisper"}:
+        # A Whisper gateway on the network (audio/local_asr.py): imported here
+        # because that module reads LOCAL_RATE and pcm_to_wav from this one.
+        from .local_asr import make_local_asr
+
+        return make_local_asr(config)
     if vendor in {"openai", "groq", "openai-compatible"}:
         return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor, language)
     if vendor == "deepseek":
