@@ -24,7 +24,16 @@ _LABELS = {
     "Working": "acting",
     "Waiting for you": "confirm_required",
 }
-_EVENTS = {"confirm.request", "confirm.resolved", "say", "computer.label.updated", "task.updated", "error"}
+_EVENTS = {
+    "confirm.request",
+    "confirm.resolved",
+    "say",
+    "computer.commands",
+    "computer.label.updated",
+    "task.updated",
+    "error",
+}
+_GENERIC_NOTES = {"done", "asked", "stopped"}
 
 
 class _Waiter:
@@ -90,12 +99,11 @@ class RemoteBridge:
             )
             self.publish_status()
         elif kind == "say":
-            self._reply = str(data.get("text", ""))
-            if waiter:
-                waiter.reply = self._reply
-            if current is None:  # else said mid-task: the Mac is still acting
-                self._state = "done"
-            self._publish({"type": "reply", "text": self._reply, "state": self._state})
+            self._emit_reply(str(data.get("text", "")), waiter, done=current is None)
+        elif kind == "computer.commands":
+            for item in data.get("cmds") or ():
+                if isinstance(item, dict) and (text := _answer_text(item.get("line"))):
+                    self._emit_reply(text, waiter, done=current is None)
         elif kind == "computer.label.updated":
             state = _LABELS.get(data.get("label"))
             if state and state != self._state:
@@ -103,7 +111,11 @@ class RemoteBridge:
                 self.publish_status()
         elif kind == "task.updated":
             if data.get("state") in ("done", "stopped"):
-                if ended := self._waiters.get(data.get("task_id")):
+                ended = self._waiters.get(data.get("task_id"))
+                if data.get("state") == "done" and not self._reply and (ended is None or not ended.reply):
+                    if summary := _done_summary(data.get("notes")):
+                        self._emit_reply(summary, ended or waiter, done=current is None)
+                if ended:
                     ended.ended.set()
                 if current is None:  # else an earlier task's record, re-sent
                     self._state = "done"
@@ -232,8 +244,49 @@ class RemoteBridge:
                 queue.get_nowait()
                 queue.put_nowait(message)
 
+    def _emit_reply(self, text: str, waiter: _Waiter | None, *, done: bool) -> None:
+        text = text.strip()
+        if not text:
+            return
+        self._reply = text
+        if waiter is not None:
+            waiter.reply = text
+        if done:
+            self._state = "done"
+        self._publish({"type": "reply", "text": text, "state": self._state})
+
     def publish_status(self) -> None:
         self._publish({"type": "status", **self.get_status()})
+
+
+def _answer_text(line) -> str:
+    """The written answer card's text from a `computer.commands` line, or ''."""
+    if not isinstance(line, str):
+        return ""
+    stripped = line.lstrip()
+    if not stripped.startswith("answer"):
+        return ""
+    from ..commands import parse_line
+
+    try:
+        cmd = parse_line(stripped)
+    except Exception:
+        return ""
+    if cmd is None or cmd.verb not in ("answer", "el_answer"):
+        return ""
+    return str(cmd.args.get("text") or "").strip()
+
+
+def _done_summary(notes) -> str:
+    """The last non-generic task summary note on `done`, or ''."""
+    if not isinstance(notes, list):
+        return ""
+    for item in reversed(notes):
+        if isinstance(item, str):
+            text = item.strip()
+            if text and text.lower() not in _GENERIC_NOTES:
+                return text
+    return ""
 
 
 def _says_yes(text: str) -> bool:

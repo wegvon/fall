@@ -90,7 +90,7 @@ main { flex: 1; display: flex; flex-direction: column; gap: 12px; }
 .hidden { display: none; }
 
 .feed { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; max-height: 42vh; overflow-y: auto; }
-.feed p { margin: 0; padding: 10px 12px; border-radius: 12px; background: #1d2530; }
+.feed p { margin: 0; padding: 10px 12px; border-radius: 12px; background: #1d2530; white-space: pre-wrap; word-break: break-word; }
 .feed p.me { background: #24384f; color: #cfe3ff; }
 .feed p.err { background: #3a1d22; color: #ffc9cd; }
 

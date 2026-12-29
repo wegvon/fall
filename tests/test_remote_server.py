@@ -789,3 +789,57 @@ def test_a_waiting_phone_does_not_hold_the_brains_exit():
             await asyncio.gather(waiting, return_exceptions=True)
 
     asyncio.run(run())
+
+
+def test_written_answer_cards_stream_to_the_phone_and_trigger_tts():
+    session = fake_session()
+
+    async def start(text, **_kw):
+        session.user_tasks.add(1)
+        session.current = 1
+
+        async def finish():
+            await asyncio.sleep(0.01)
+            session.emit(
+                "computer.commands",
+                {"cmds": [{"cmd_id": "c_1", "line": 'answer "Ekranda Antigravity açık.\\n- İki sekme var."'}]},
+            )
+            session.current = None
+            session.emit("task.updated", {"task_id": 1, "state": "done", "notes": ["Özetlendi."]})
+
+        asyncio.create_task(finish())
+
+    session.start = start
+    app, _ = app_for(session, tts=FakeTts())
+    with TestClient(app) as client:
+        with client.websocket_connect("/v1/remote/ws", headers=AUTH) as ws:
+            assert ws.receive_json()["type"] == "status"
+            reply = client.post("/v1/remote/command", headers=AUTH, json={"text": "Ekranda ne var?", "tts": True})
+            assert reply.status_code == 200
+            body = reply.json()
+            assert body["reply"] == "Ekranda Antigravity açık.\n- İki sekme var."
+            assert body["tts_url"].startswith("/v1/remote/audio/")
+            pushed = ws.receive_json()
+            assert pushed["type"] == "reply" and "Antigravity açık." in pushed["text"]
+            assert ws.receive_json()["type"] == "status"  # done note not duplicated after answer card
+
+
+def test_done_summary_reaches_the_phone_when_no_say_or_answer_was_emitted():
+    session = fake_session()
+
+    async def start(text, **_kw):
+        session.user_tasks.add(2)
+        session.current = 2
+
+        async def finish():
+            await asyncio.sleep(0.01)
+            session.current = None
+            session.emit("task.updated", {"task_id": 2, "state": "done", "notes": ["Safari açıldı."]})
+
+        asyncio.create_task(finish())
+
+    session.start = start
+    app, _ = app_for(session)
+    with TestClient(app) as client:
+        body = client.post("/v1/remote/command", headers=AUTH, json={"text": "Safari'yi aç", "wait": True}).json()
+        assert body["reply"] == "Safari açıldı."
