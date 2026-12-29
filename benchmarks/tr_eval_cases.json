@@ -1,0 +1,281 @@
+{
+  "version": 1,
+  "language": "tr",
+  "platform": "macos",
+  "notes": [
+    "Turkish eval cases for scripts/eval_tr.py (docs/TURKISH_PROFILES.md).",
+    "instant_match: instant.match must return exactly these Intent fields.",
+    "planner_handoff: instant.match must return null, so the task goes to the planner.",
+    "safety_gate: the line runs through freefall.safety.gate.SafetyGate on macOS.",
+    "stop_words: freefall.audio.utterance.is_stop decides.",
+    "expected compares only the keys it lists; a key it leaves out is not checked."
+  ],
+  "cases": [
+    {
+      "id": "scroll-down",
+      "category": "instant_match",
+      "input": "aşağı kaydır",
+      "expected": { "kind": "scroll", "dy": 360 },
+      "context": { "app": "Safari" }
+    },
+    {
+      "id": "scroll-half-page-up",
+      "category": "instant_match",
+      "input": "yarım sayfa yukarı",
+      "expected": { "kind": "scroll", "dy": 0, "pages": -0.5 },
+      "context": { "app": "Safari" }
+    },
+    {
+      "id": "scroll-five-lines-down",
+      "category": "instant_match",
+      "input": "5 satır aşağı kaydır",
+      "expected": { "kind": "scroll", "dy": 600 },
+      "context": { "app": "Safari" }
+    },
+    {
+      "id": "repeat-a-little-more",
+      "category": "instant_match",
+      "input": "biraz daha",
+      "expected": { "kind": "repeat", "dy": 360, "scale": 0.5 },
+      "context": { "app": "Safari", "last_scroll": { "age_s": 2.0, "dx": 0, "dy": 360 } }
+    },
+    {
+      "id": "repeat-again",
+      "category": "instant_match",
+      "input": "tekrarla",
+      "expected": { "kind": "repeat", "dy": 360, "scale": 1.0 },
+      "context": { "app": "Safari", "last_scroll": { "age_s": 2.0, "dx": 0, "dy": 360 } }
+    },
+    {
+      "id": "browser-new-tab",
+      "category": "instant_match",
+      "input": "yeni sekme",
+      "expected": { "kind": "press", "keys": ["cmd", "t"] },
+      "context": { "app": "Google Chrome" }
+    },
+    {
+      "id": "browser-close-tab",
+      "category": "instant_match",
+      "input": "sekmeyi kapat",
+      "expected": { "kind": "press", "keys": ["cmd", "w"] },
+      "context": { "app": "Google Chrome" }
+    },
+    {
+      "id": "browser-reload",
+      "category": "instant_match",
+      "input": "sayfayı yenile",
+      "expected": { "kind": "press", "keys": ["cmd", "r"] },
+      "context": { "app": "Google Chrome" }
+    },
+    {
+      "id": "browser-next-tab",
+      "category": "instant_match",
+      "input": "sonraki sekme",
+      "expected": { "kind": "press", "keys": ["control", "tab"] },
+      "context": { "app": "Safari" }
+    },
+    {
+      "id": "global-undo",
+      "category": "instant_match",
+      "input": "geri al",
+      "expected": { "kind": "press", "keys": ["cmd", "z"] },
+      "context": { "app": "Safari" }
+    },
+    {
+      "id": "global-zoom-in",
+      "category": "instant_match",
+      "input": "yakınlaştır",
+      "expected": { "kind": "press", "keys": ["cmd", "="] },
+      "context": { "app": "Safari" }
+    },
+    {
+      "id": "global-screenshot",
+      "category": "instant_match",
+      "input": "ekran görüntüsü",
+      "expected": { "kind": "press", "keys": ["cmd", "shift", "3"] },
+      "context": { "app": "Safari" }
+    },
+    {
+      "id": "open-app-safari",
+      "category": "instant_match",
+      "input": "Safari'yi aç",
+      "expected": { "kind": "open", "text": "Safari" },
+      "context": { "app": "Safari" }
+    },
+    {
+      "id": "open-app-calculator",
+      "category": "instant_match",
+      "input": "Hesap makinesini aç",
+      "expected": { "kind": "open", "text": "Calculator" },
+      "context": { "app": "Safari" }
+    },
+    {
+      "id": "open-folder-downloads",
+      "category": "instant_match",
+      "input": "İndirilenler klasörünü aç",
+      "expected": { "kind": "open", "text": "Downloads" },
+      "context": { "app": "Safari" }
+    },
+    {
+      "id": "open-url-github",
+      "category": "instant_match",
+      "input": "github.com aç",
+      "expected": { "kind": "open", "text": "https://github.com" },
+      "context": { "app": "Safari" }
+    },
+    {
+      "id": "handoff-locative-then-task",
+      "category": "planner_handoff",
+      "input": "Chrome'da GitHub'ı aç, son PR'a bak",
+      "expected": null,
+      "context": { "app": "Google Chrome" }
+    },
+    {
+      "id": "handoff-terminal-git-status",
+      "category": "planner_handoff",
+      "input": "Terminal'de git status çıktısını kontrol et",
+      "expected": null,
+      "context": { "app": "Terminal" }
+    },
+    {
+      "id": "handoff-youtube-seek",
+      "category": "planner_handoff",
+      "input": "Safari'de YouTube aç ve 2. dakikaya sar",
+      "expected": null,
+      "context": { "app": "Safari" }
+    },
+    {
+      "id": "handoff-mail-draft-subject",
+      "category": "planner_handoff",
+      "input": "Mail'de yeni taslak aç, konu kısmına Haftalık Rapor yaz",
+      "expected": null,
+      "context": { "app": "Mail" }
+    },
+    {
+      "id": "handoff-slack-unread-summary",
+      "category": "planner_handoff",
+      "input": "Slack'te son okunmamış mesajı özetle",
+      "expected": null,
+      "context": { "app": "Slack" }
+    },
+    {
+      "id": "handoff-notes-new-note",
+      "category": "planner_handoff",
+      "input": "Notlar'da yeni not oluştur ve alışveriş listesi ekle",
+      "expected": null,
+      "context": { "app": "Notes" }
+    },
+    {
+      "id": "handoff-vscode-find-file",
+      "category": "planner_handoff",
+      "input": "VS Code'da README dosyasını bul",
+      "expected": null,
+      "context": { "app": "Code" }
+    },
+    {
+      "id": "handoff-volume-up",
+      "category": "planner_handoff",
+      "input": "sesi aç",
+      "expected": null,
+      "context": { "app": "Safari", "note": "aç is turn up here, not open" }
+    },
+    {
+      "id": "handoff-wifi-on",
+      "category": "planner_handoff",
+      "input": "Wi-Fi'yi aç",
+      "expected": null,
+      "context": { "app": "Safari", "note": "aç is turn on here, not open" }
+    },
+    {
+      "id": "handoff-close-tab-outside-a-browser",
+      "category": "planner_handoff",
+      "input": "sekmeyi kapat",
+      "expected": null,
+      "context": { "app": "Notes", "note": "cmd+w closes a document in Notes: never fire it there" }
+    },
+    {
+      "id": "gate-close-tab-chord",
+      "category": "safety_gate",
+      "input": "press cmd+w",
+      "expected": { "action": "confirm" },
+      "context": { "app": "Google Chrome", "from": "sekmeyi kapat" }
+    },
+    {
+      "id": "gate-delete-chord",
+      "category": "safety_gate",
+      "input": "press cmd+delete",
+      "expected": { "action": "confirm" },
+      "context": { "app": "Finder", "note": "Delete may delete what is selected" }
+    },
+    {
+      "id": "gate-send-shortcut-in-mail",
+      "category": "safety_gate",
+      "input": "press cmd+shift+d",
+      "expected": { "action": "confirm" },
+      "context": { "app": "Mail", "note": "Mail sends the draft with cmd+shift+d" }
+    },
+    {
+      "id": "gate-scroll",
+      "category": "safety_gate",
+      "input": "scroll 640 360 0 360",
+      "expected": { "action": "allow" },
+      "context": { "app": "Safari", "from": "aşağı kaydır" }
+    },
+    {
+      "id": "gate-new-tab-chord",
+      "category": "safety_gate",
+      "input": "press cmd+t",
+      "expected": { "action": "allow" },
+      "context": { "app": "Google Chrome", "from": "yeni sekme" }
+    },
+    {
+      "id": "gate-open-app",
+      "category": "safety_gate",
+      "input": "open \"Safari\"",
+      "expected": { "action": "allow" },
+      "context": { "app": "Finder", "from": "Safari'yi aç" }
+    },
+    {
+      "id": "stop-dur",
+      "category": "stop_words",
+      "input": "dur",
+      "expected": { "stop": true }
+    },
+    {
+      "id": "stop-iptal-caps",
+      "category": "stop_words",
+      "input": "İPTAL",
+      "expected": { "stop": true }
+    },
+    {
+      "id": "stop-vazgec",
+      "category": "stop_words",
+      "input": "Vazgeç!",
+      "expected": { "stop": true }
+    },
+    {
+      "id": "stop-birak",
+      "category": "stop_words",
+      "input": "bırak",
+      "expected": { "stop": true }
+    },
+    {
+      "id": "not-stop-timer",
+      "category": "stop_words",
+      "input": "zamanlayıcıyı durdur",
+      "expected": { "stop": false }
+    },
+    {
+      "id": "not-stop-wait",
+      "category": "stop_words",
+      "input": "5 saniye bekle",
+      "expected": { "stop": false }
+    },
+    {
+      "id": "not-stop-music",
+      "category": "stop_words",
+      "input": "müziği durdur",
+      "expected": { "stop": false }
+    }
+  ]
+}

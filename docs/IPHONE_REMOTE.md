@@ -23,15 +23,33 @@ freefall serve --remote-port 8766
 
 ## 2. Tailscale ile iPhone'a ulaştır
 
-Tailscale kurulu ve iPhone aynı tailnet'te olsun:
+Tailscale kurulu ve iPhone aynı tailnet'te olsun.
+
+**Önerilen: kendi HTTPS portun (443 zaten başka bir serviste olabilir).**
+Tailscale'in `443` portunun kökü (`/`) başka bir uygulamaya, örneğin Irgatos'a
+aitse, `tailscale serve --bg http://127.0.0.1:8766` o servisin `/` yolunu
+**ezer**. Freefall'a kendi portunu ver:
+
+```bash
+tailscale serve --bg --https=8766 http://127.0.0.1:8766
+tailscale serve status            # https://<makine>.<tailnet>.ts.net:8766
+```
+
+Adres: `https://<makine>.<tailnet>.ts.net:8766/`. Kök `/` el değmeden kalır,
+Irgatos (ya da 443'ü kullanan her ne ise) çalışmaya devam eder.
+
+**Standart yol (443 boştaysa):** 443 portunda başka bir servis yoksa kısa adres
+için bunu kullan:
 
 ```bash
 tailscale serve --bg http://127.0.0.1:8766
 tailscale serve status            # sana https://<makine>.<tailnet>.ts.net adresini verir
 ```
 
-Beyin yalnızca loopback'te kalır; HTTPS'i Tailscale sonlandırır. Uzak portu
-doğrudan internete açma.
+Hangi yolu seçersen seç, beyin yalnızca loopback'te kalır; HTTPS'i Tailscale
+sonlandırır. Uzak portu doğrudan internete açma. İki kural bir arada durabilir
+(`tailscale serve status` ikisini de listeler); tersini istemiyorsan birini
+`tailscale serve --https=8766 off` ya da `tailscale serve reset` ile kaldır.
 
 ## 3. Jetonu telefona bir kez taşı
 
@@ -44,6 +62,12 @@ parçası olarak verilir ve sayfa açılınca adres çubuğundan hemen silinir):
 
 ```
 https://<makine>.<tailnet>.ts.net/#token=<jeton>
+```
+
+Kendi portunu kullandıysan (`--https=8766`) adres şöyle:
+
+```
+https://<makine>.<tailnet>.ts.net:8766/#token=<jeton>
 ```
 
 Jeton `localStorage`'a yazılır; bir daha gerekmez. `?token=...` biçimi bilerek
